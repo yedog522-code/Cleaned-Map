@@ -1,0 +1,142 @@
+import CoreLocation
+import MapKit
+import XCTest
+@testable import Maps
+
+@MainActor
+final class LocationPipelineTests: XCTestCase {
+    private let hangzhou = CLLocationCoordinate2D(latitude: 30.3260, longitude: 120.1280)
+
+    func testSelectedRouteDrawsAboveLabelsAtFullOpacity() {
+        XCTAssertEqual(RouteOverlayStyle.selectedOverlayLevel, .aboveLabels)
+        XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)
+        XCTAssertEqual(RouteOverlayStyle.selectedLineWidth, 7)
+        XCTAssertEqual(RouteOverlayStyle.selectedBlue, 1.00)
+    }
+
+    func testCompassPaddingStaysBelowChromeAndStatusBar() {
+        let statusBar: CGFloat = 62
+        let banner: CGFloat = 118
+        let inset = statusBar + banner
+        let padding = MapCompassLayout.topPadding(mapTopInset: inset)
+        XCTAssertGreaterThanOrEqual(padding, statusBar)
+        XCTAssertGreaterThanOrEqual(padding, inset)
+        XCTAssertEqual(padding, inset + MapCompassLayout.gapBelowChrome)
+        XCTAssertEqual(MapCompassLayout.topPadding(mapTopInset: -4), MapCompassLayout.gapBelowChrome)
+    }
+
+    func testFreshAccurateFixIsAccepted() {
+        let service = authorizedService()
+        service.accept(fix(hangzhou, accuracy: 12, age: 1))
+        XCTAssertEqual(service.coordinate?.latitude ?? 0, hangzhou.latitude, accuracy: 0.000001)
+        XCTAssertEqual(service.coordinate?.longitude ?? 0, hangzhou.longitude, accuracy: 0.000001)
+    }
+
+    func testCoarseAndInvalidFixesAreRejected() {
+        let service = authorizedService()
+        service.accept(fix(hangzhou, accuracy: 12, age: 1))
+        service.accept(fix(.init(latitude: 30.3300, longitude: 120.1400), accuracy: 120, age: 0))
+        service.accept(fix(.init(latitude: 30.3310, longitude: 120.1410), accuracy: -1, age: 0))
+        XCTAssertEqual(service.coordinate?.latitude ?? 0, hangzhou.latitude, accuracy: 0.000001)
+        XCTAssertFalse(LocationService.isUsable(fix(hangzhou, accuracy: 120, age: 0)))
+        XCTAssertFalse(LocationService.isUsable(fix(hangzhou, accuracy: -1, age: 0)))
+    }
+
+    func testStaleCachedFixIsRejected() {
+        let service = authorizedService()
+        let stale = fix(hangzhou, accuracy: 10, age: 45)
+        XCTAssertFalse(LocationService.isUsable(stale))
+        service.accept(stale)
+        XCTAssertNil(service.coordinate)
+    }
+
+    func testMuchWorseFixDoesNotReplaceRecentAccurateFix() {
+        let service = authorizedService()
+        service.accept(fix(hangzhou, accuracy: 8, age: 1))
+        service.accept(fix(.init(latitude: 30.3290, longitude: 120.1330), accuracy: 40, age: 0))
+        XCTAssertEqual(service.coordinate?.latitude ?? 0, hangzhou.latitude, accuracy: 0.000001)
+    }
+
+    func testChinaDirectionsPreferCurrentLocationSentinel() {
+        XCTAssertTrue(MapKitDirectionsOrigin.prefersCurrentLocationItem(for: hangzhou))
+        XCTAssertFalse(
+            MapKitDirectionsOrigin.prefersCurrentLocationItem(
+                for: CLLocationCoordinate2D(latitude: 37.3349, longitude: -122.0090)
+            )
+        )
+        let item = MKMapItem.forCurrentLocation()
+        XCTAssertTrue(item.isCurrentLocation)
+        XCTAssertFalse(
+            MapKitDirectionsOrigin.currentLocationItemHasCoordinate(item),
+            "forCurrentLocation must not be read as a route coordinate"
+        )
+    }
+
+    func testHangzhouDatumShiftIsLargeEnoughToMissTheRoute() {
+        let gcj = CoordinateTransform.wgs84ToGcj02(hangzhou)
+        let shift = GeoPoint(hangzhou).distance(to: GeoPoint(gcj))
+        XCTAssertGreaterThan(shift, 400)
+        let recovered = CoordinateTransform.gcj02ToWgs84(gcj)
+        XCTAssertEqual(recovered.latitude, hangzhou.latitude, accuracy: 0.00002)
+        XCTAssertEqual(recovered.longitude, hangzhou.longitude, accuracy: 0.00002)
+    }
+
+    func testAMapRequestConvertsStoredWGSBackToTheOriginalGCJOnce() {
+        let gcj = CLLocationCoordinate2D(latitude: 30.274100, longitude: 120.155100)
+        let storedWGS = CoordinateTransform.gcj02ToWgs84(gcj)
+        let requestGCJ = CoordinateTransform.wgs84ToGcj02(storedWGS)
+        XCTAssertEqual(requestGCJ.latitude, gcj.latitude, accuracy: 0.00002)
+        XCTAssertEqual(requestGCJ.longitude, gcj.longitude, accuracy: 0.00002)
+
+        let doubleConverted = CoordinateTransform.wgs84ToGcj02(gcj)
+        XCTAssertGreaterThan(GeoPoint(gcj).distance(to: GeoPoint(doubleConverted)), 100)
+    }
+
+    func testMovedFixReplansDirectionsFromTheNewOrigin() async throws {
+        let provider = MockMapProvider()
+        let suite = "maps.location.pipeline.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+        let location = authorizedService()
+        location.accept(fix(hangzhou, accuracy: 8, age: 0))
+        let session = MapSession(
+            provider: provider,
+            library: LibraryStore(defaults: defaults),
+            settings: SettingsStore(defaults: defaults, keychainAccount: nil),
+            locationService: location
+        )
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "终点"))
+        try await waitFor { !session.isPlanningRoute && session.selectedRoute != nil }
+        XCTAssertEqual(provider.routeModes.count, 1)
+
+        let moved = CLLocationCoordinate2D(latitude: 30.3272, longitude: 120.1280)
+        XCTAssertGreaterThan(GeoPoint(hangzhou).distance(to: GeoPoint(moved)), 45)
+        location.accept(fix(moved, accuracy: 8, age: 0))
+        try await waitFor { !session.isPlanningRoute && provider.routeModes.count == 2 }
+        XCTAssertEqual(session.selectedRoute?.coordinates.first?.latitude ?? 0, moved.latitude, accuracy: 0.000001)
+    }
+
+    private func authorizedService() -> LocationService {
+        let service = LocationService(manager: nil)
+        service.authorization = .authorizedWhenInUse
+        return service
+    }
+
+    private func fix(_ coordinate: CLLocationCoordinate2D, accuracy: CLLocationAccuracy, age: TimeInterval) -> CLLocation {
+        CLLocation(
+            coordinate: coordinate,
+            altitude: 0,
+            horizontalAccuracy: accuracy,
+            verticalAccuracy: 8,
+            timestamp: Date().addingTimeInterval(-age)
+        )
+    }
+
+    private func waitFor(_ condition: () -> Bool, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<150 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for state", file: file, line: line)
+    }
+}

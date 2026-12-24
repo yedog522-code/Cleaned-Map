@@ -1,0 +1,122 @@
+import CoreLocation
+import Foundation
+
+enum AMapJSON {
+    static func string(_ value: Any?) -> String? {
+        switch value {
+        case nil, is NSNull:
+            return nil
+        case let text as String:
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty || trimmed == "[]" ? nil : trimmed
+        case let number as NSNumber:
+            return number.stringValue
+        case let number as Int:
+            return String(number)
+        case let number as Double:
+            return String(number)
+        case let array as [Any]:
+            if array.isEmpty { return nil }
+            if array.count == 1 { return string(array[0]) }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    static func double(_ value: Any?) -> Double? {
+        if value is NSNull { return nil }
+        if let number = value as? NSNumber { return number.doubleValue }
+        if let number = value as? Int { return Double(number) }
+        if let number = value as? Double { return number }
+        if let array = value as? [Any] {
+            if array.isEmpty { return nil }
+            if array.count == 1 { return double(array[0]) }
+            return nil
+        }
+        if let text = string(value) { return Double(text) }
+        return nil
+    }
+
+    static func dictionary(_ value: Any?) -> [String: Any]? {
+        if value is NSNull { return nil }
+        if let array = value as? [Any] {
+            if array.isEmpty { return nil }
+            if array.count == 1 { return array[0] as? [String: Any] }
+            return nil
+        }
+        return value as? [String: Any]
+    }
+
+    static func dictionaries(_ value: Any?) -> [[String: Any]] {
+        if value == nil || value is NSNull { return [] }
+        if let array = value as? [[String: Any]] { return array }
+        if let array = value as? [Any] {
+            return array.compactMap { item in
+                if item is NSNull { return nil }
+                return item as? [String: Any]
+            }
+        }
+        if let dict = value as? [String: Any] { return [dict] }
+        if let text = value as? String, text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || text == "[]" {
+            return []
+        }
+        return []
+    }
+
+    static func parseLonLat(_ text: String?) -> CLLocationCoordinate2D? {
+        guard let text, !text.isEmpty, text != "[]" else { return nil }
+        let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard parts.count >= 2, let lon = Double(parts[0]), let lat = Double(parts[1]) else { return nil }
+        let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+        return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
+    }
+
+    static func parsePolyline(_ text: String?) -> [CLLocationCoordinate2D] {
+        guard let text, !text.isEmpty, text != "[]" else { return [] }
+        if text.contains(";") {
+            return text.split(separator: ";").compactMap { parseLonLat(String($0)) }
+        }
+        let numbers = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        var coords: [CLLocationCoordinate2D] = []
+        var index = 0
+        while index + 1 < numbers.count {
+            let coordinate = CLLocationCoordinate2D(latitude: numbers[index + 1], longitude: numbers[index])
+            if CLLocationCoordinate2DIsValid(coordinate) {
+                coords.append(coordinate)
+            }
+            index += 2
+        }
+        return coords
+    }
+
+    static func lonLatString(_ coordinate: CLLocationCoordinate2D) -> String {
+        String(format: "%.6f,%.6f", coordinate.longitude, coordinate.latitude)
+    }
+
+    static func statusOK(_ json: [String: Any]) -> Bool {
+        if let status = string(json["status"]) { return status == "1" }
+        if let status = json["status"] as? Int { return status == 1 }
+        return false
+    }
+
+    static func infoMessage(_ json: [String: Any]) -> String {
+        let info = string(json["info"]) ?? "高德服务请求失败"
+        switch info {
+        case "INVALID_USER_KEY":
+            return "高德 Key 无效，请检查是否为 Web 服务类型的 API Key。"
+        case "USER_KEY_RECYCLED":
+            return "高德 Key 已被回收，请重新申请。"
+        case "DAILY_QUERY_OVER_LIMIT":
+            return "高德 Key 今日调用量已达上限。"
+        case "ACCESS_TOO_FREQUENT":
+            return "高德接口请求过于频繁，请稍后再试。"
+        case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
+            return "高德数字签名校验失败。"
+        case "SERVICE_NOT_AVAILABLE":
+            return "高德服务暂不可用。"
+        default:
+            return "高德服务暂时无法完成请求，请稍后重试。"
+        }
+    }
+}

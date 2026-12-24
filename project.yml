@@ -1,0 +1,83 @@
+name: Maps
+options:
+  bundleIdPrefix: com.mapsbaseline
+  deploymentTarget:
+    iOS: "18.0"
+  developmentLanguage: zh-Hans
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    SDKROOT: iphoneos
+targets:
+  Maps:
+    type: application
+    platform: iOS
+    sources:
+      - path: Maps
+        excludes:
+          - Info.plist
+    info:
+      path: Maps/Info.plist
+      properties:
+        CFBundleDisplayName: 地图
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIRequiresFullScreen: true
+        UIStatusBarStyle: UIStatusBarStyleDefault
+        NSLocationWhenInUseUsageDescription: 地图需要使用你的位置来显示当前位置、搜索附近地点并规划路线。
+        ITSAppUsesNonExemptEncryption: false
+        MKDirectionsApplicationSupportedModes:
+          - MKDirectionsModeCar
+          - MKDirectionsModePedestrian
+          - MKDirectionsModeTransit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mapsbaseline.Maps
+        PRODUCT_NAME: Maps
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Maps/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: 地图
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.navigation
+        INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 地图需要使用你的位置来显示当前位置、搜索附近地点并规划路线。
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        DEVELOPMENT_TEAM: CQC8M4FRBN
+        ENABLE_PREVIEWS: YES
+        SWIFT_EMIT_LOC_STRINGS: YES
+        SUPPORTS_MACCATALYST: NO
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+  MapsTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MapsTests
+    dependencies:
+      - target: Maps
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mapsbaseline.MapsTests
+        GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: CQC8M4FRBN
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Maps.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Maps"
+        BUNDLE_LOADER: "$(TEST_HOST)"

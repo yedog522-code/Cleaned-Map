@@ -1,0 +1,175 @@
+import MapKit
+import SwiftUI
+
+/// Shared route overlay metrics. The selected line stays fully opaque and is
+/// drawn above labels so elevated roads cannot cover or wash out the stroke.
+enum RouteOverlayStyle {
+    static let selectedRed = 0.00
+    static let selectedGreen = 0.48
+    static let selectedBlue = 1.00
+    static let selectedOpacity = 1.0
+    static let selectedLineWidth: CGFloat = 7
+    static let alternateLineWidth: CGFloat = 5
+    static let alternateOpacity = 0.45
+    static let walkingLineWidth: CGFloat = 4
+    static let walkingOpacity = 0.85
+    /// `.aboveRoads` sits under elevated decks, so a route on a viaduct is clipped.
+    /// `.aboveLabels` keeps the selected stroke on top of those decks.
+    static let selectedOverlayLevel = MKOverlayLevel.aboveLabels
+
+    static var selectedColor: Color {
+        Color(
+            red: selectedRed,
+            green: selectedGreen,
+            blue: selectedBlue,
+            opacity: selectedOpacity
+        )
+    }
+}
+
+/// Compass placement. The map ignores the safe area, so MapKit's default
+/// compass is laid out against the physical top edge and covers the status bar.
+enum MapCompassLayout {
+    static let trailingPadding: CGFloat = 12
+    static let gapBelowChrome: CGFloat = 8
+
+    /// `mapTopInset` is the safe-area top plus the chrome height. The gap is
+    /// added once here so the compass clears both the status bar and the banner.
+    static func topPadding(mapTopInset: CGFloat) -> CGFloat {
+        max(mapTopInset, 0) + gapBelowChrome
+    }
+}
+
+struct MapCanvasView: View {
+    @Bindable var session: MapSession
+    @Namespace private var mapScope
+
+    var body: some View {
+        Map(position: $session.cameraPosition, interactionModes: .all, scope: mapScope) {
+            if session.panel == .navigation {
+                UserAnnotation { userLocation in
+                    NavigationHeadingArrowView(
+                        heading: NavigationHeadingArrow.preferredHeading(
+                            compass: NavigationHeadingArrow.headingDegrees(from: userLocation.heading)
+                                ?? session.locationService.headingDegrees,
+                            course: userLocation.location?.course ?? session.locationService.courseDegrees
+                        ),
+                        mapHeading: session.mapCameraHeading
+                    )
+                }
+            } else {
+                UserAnnotation()
+            }
+
+            ForEach(session.searchResults) { place in
+                Marker(place.name, coordinate: place.coordinate)
+                    .tint(place.id == session.selectedPlace?.id ? MapsTheme.pin : MapsTheme.blue)
+            }
+
+            if let place = session.selectedPlace, !session.searchResults.contains(where: { $0.id == place.id }) {
+                Marker(place.name, coordinate: place.coordinate)
+                    .tint(MapsTheme.pin)
+            }
+
+            RouteOverlays(
+                routes: session.routes,
+                selectedRouteIndex: session.selectedRouteIndex
+            )
+        }
+        // Map keeps the UserAnnotation created on first appearance. Recreate it
+        // when navigation starts so the directional arrow replaces the home dot.
+        .id(session.panel == .navigation)
+        .mapStyle(session.mapStyle)
+        .mapControls {
+            MapScaleView()
+        }
+        .overlay(alignment: .topTrailing) {
+            MapCompass(scope: mapScope)
+                .padding(.top, MapCompassLayout.topPadding(mapTopInset: session.mapTopInset))
+                .padding(.trailing, MapCompassLayout.trailingPadding)
+        }
+        // The overlay compass is outside the Map. The scope has to wrap both,
+        // otherwise the compass stays at 北 and a tap cannot reset the heading.
+        .mapScope(mapScope)
+        .safeAreaPadding(.bottom, session.mapBottomInset)
+        .onMapCameraChange(frequency: .continuous) { context in
+            session.updateMapCamera(context.camera)
+        }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            guard CLLocationCoordinate2DIsValid(context.region.center) else { return }
+            session.visibleRegion = context.region
+            if session.cameraPosition.positionedByUser { session.userDidPanMap() }
+        }
+        .simultaneousGesture(TapGesture().onEnded {
+            session.dismissKeyboard()
+        })
+    }
+}
+
+/// Directional navigation puck. UserAnnotation keeps MapKit's China-aligned placement.
+private struct NavigationHeadingArrowView: View {
+    var heading: CLLocationDirection?
+    var mapHeading: CLLocationDirection
+
+    var body: some View {
+        Image(systemName: "location.north.fill")
+            .font(.system(size: 18, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 34, height: 34)
+            .background(Circle().fill(MapsTheme.blue))
+            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
+            .rotationEffect(.degrees(NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: mapHeading)))
+            .accessibilityLabel("当前位置朝向")
+    }
+}
+
+/// Isolated from live navigation progress so GPS ticks do not rebuild the route stroke.
+/// Coordinates are copied once per route identity so MapKit keeps a stable overlay.
+private struct RouteOverlays: MapContent, Equatable {
+    let routes: [PlannedRoute]
+    let selectedRouteIndex: Int
+
+    var body: some MapContent {
+        ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
+            if index == selectedRouteIndex, !route.segments.isEmpty {
+                ForEach(route.segments) { segment in
+                    MapPolyline(coordinates: segment.mapCoordinates)
+                        .stroke(
+                            segment.kind == .walking
+                                ? Color.gray.opacity(RouteOverlayStyle.walkingOpacity)
+                                : RouteOverlayStyle.selectedColor,
+                            style: StrokeStyle(
+                                lineWidth: segment.kind == .walking
+                                    ? RouteOverlayStyle.walkingLineWidth
+                                    : RouteOverlayStyle.selectedLineWidth,
+                                lineCap: .round,
+                                lineJoin: .round,
+                                dash: segment.kind == .walking ? [7, 6] : []
+                            )
+                        )
+                        .mapOverlayLevel(level: RouteOverlayStyle.selectedOverlayLevel)
+                }
+            } else if route.mapCoordinates.count >= 2 {
+                MapPolyline(coordinates: route.mapCoordinates)
+                    .stroke(
+                        index == selectedRouteIndex
+                            ? RouteOverlayStyle.selectedColor
+                            : Color.gray.opacity(RouteOverlayStyle.alternateOpacity),
+                        style: StrokeStyle(
+                            lineWidth: index == selectedRouteIndex
+                                ? RouteOverlayStyle.selectedLineWidth
+                                : RouteOverlayStyle.alternateLineWidth,
+                            lineCap: .round,
+                            lineJoin: .round
+                        )
+                    )
+                    .mapOverlayLevel(
+                        level: index == selectedRouteIndex
+                            ? RouteOverlayStyle.selectedOverlayLevel
+                            : .aboveRoads
+                    )
+            }
+        }
+    }
+}

@@ -1,0 +1,273 @@
+import CoreLocation
+import XCTest
+@testable import Maps
+
+final class AMapRouteParserTests: XCTestCase {
+    func testDrivingParserReadsStepsAndConvertsCoordinates() {
+        let json: [String: Any] = [
+            "route": [
+                "paths": [
+                    [
+                        "distance": "1200",
+                        "duration": [] as [Any],
+                        "cost": ["duration": "360"],
+                        "steps": [
+                            [
+                                "instruction": "向左前方行驶",
+                                "road_name": "延安路",
+                                "step_distance": "400",
+                                "polyline": "120.155100,30.274100;120.156000,30.275000"
+                            ],
+                            [
+                                "instruction": "到达目的地",
+                                "road_name": [] as [Any],
+                                "step_distance": "800",
+                                "polyline": "120.156000,30.275000;120.158000,30.276500"
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let routes = AMapRouteParser.pathRoutes(from: json, mode: .driving, fallbackPrefix: "驾车路线")
+        XCTAssertEqual(routes.count, 1)
+        XCTAssertEqual(routes[0].name, "延安路")
+        XCTAssertEqual(routes[0].distanceMeters, 1200)
+        XCTAssertEqual(routes[0].durationSeconds, 360)
+        XCTAssertGreaterThanOrEqual(routes[0].coordinates.count, 2)
+        XCTAssertEqual(routes[0].steps.count, 2)
+        let firstStepEnd = CoordinateTransform.gcj02ToWgs84(
+            CLLocationCoordinate2D(latitude: 30.275000, longitude: 120.156000)
+        )
+        XCTAssertEqual(routes[0].steps[0].point?.latitude ?? 0, firstStepEnd.latitude, accuracy: 0.000001)
+        XCTAssertEqual(routes[0].steps[0].point?.longitude ?? 0, firstStepEnd.longitude, accuracy: 0.000001)
+
+        let first = routes[0].coordinates[0].coordinate
+        let gcj = CLLocationCoordinate2D(latitude: 30.274100, longitude: 120.155100)
+        let expected = CoordinateTransform.gcj02ToWgs84(gcj)
+        XCTAssertEqual(first.latitude, expected.latitude, accuracy: 0.000001)
+        XCTAssertEqual(first.longitude, expected.longitude, accuracy: 0.000001)
+    }
+
+    func testWalkingParserFallsBackToPathPolylineWhenStepsAreEmpty() {
+        let json: [String: Any] = [
+            "route": [
+                "paths": [
+                    [
+                        "distance": "500",
+                        "duration": "420",
+                        "polyline": "120.150000,30.270000;120.151000,30.271000",
+                        "steps": [] as [Any]
+                    ]
+                ]
+            ]
+        ]
+        let routes = AMapRouteParser.pathRoutes(from: json, mode: .walking, fallbackPrefix: "步行路线")
+        XCTAssertEqual(routes.count, 1)
+        XCTAssertEqual(routes[0].coordinates.count, 2)
+        XCTAssertEqual(routes[0].mode, .walking)
+    }
+
+    func testTransitParserHandlesV5CostDictAndEmptyWalkingFields() {
+        let json: [String: Any] = [
+            "route": [
+                "transits": [
+                    [
+                        "distance": "6400",
+                        "walking_distance": "380",
+                        "cost": [
+                            "duration": "1500",
+                            "transit_fee": "4.0"
+                        ],
+                        "segments": [
+                            [
+                                "walking": [
+                                    "distance": "180",
+                                    "steps": [
+                                        [
+                                            "polyline": "120.160000,30.250000;120.161000,30.251000"
+                                        ]
+                                    ]
+                                ],
+                                "bus": [
+                                    "buslines": [
+                                        [
+                                            "name": "地铁1号线(湘湖--萧山国际机场)",
+                                            "type": "地铁线路",
+                                            "distance": "5200",
+                                            "via_num": "6",
+                                            "polyline": "120.161000,30.251000;120.180000,30.260000",
+                                            "departure_stop": ["name": "龙翔桥", "location": [] as [Any]],
+                                            "arrival_stop": ["name": "火车东站", "location": "120.180000,30.260000"]
+                                        ]
+                                    ]
+                                ],
+                                "railway": [] as [Any]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+
+        let origin = CLLocationCoordinate2D(latitude: 30.250000, longitude: 120.160000)
+        let destination = CLLocationCoordinate2D(latitude: 30.260000, longitude: 120.180000)
+        let routes = AMapRouteParser.transitRoutes(from: json, originGCJ: origin, destinationGCJ: destination)
+        XCTAssertEqual(routes.count, 1)
+        XCTAssertEqual(routes[0].durationSeconds, 1500)
+        XCTAssertEqual(routes[0].fareText, "票价 4 元")
+        XCTAssertEqual(routes[0].walkingDistanceMeters, 380)
+        XCTAssertEqual(routes[0].transferCount, 0)
+        XCTAssertTrue(routes[0].name.contains("地铁1号线"))
+        XCTAssertFalse(routes[0].segments.isEmpty)
+        XCTAssertTrue(routes[0].steps.contains(where: { $0.lineName?.contains("地铁1号线") == true }))
+    }
+
+    func testTransitParserHandlesV3StringCostAndMissingSegments() {
+        let json: [String: Any] = [
+            "route": [
+                "transits": [
+                    [
+                        "distance": "2100",
+                        "duration": "900",
+                        "cost": "2.0",
+                        "walking_distance": [] as [Any],
+                        "polyline": "120.170000,30.240000;120.175000,30.245000",
+                        "segments": [] as [Any]
+                    ]
+                ]
+            ]
+        ]
+        let origin = CLLocationCoordinate2D(latitude: 30.240000, longitude: 120.170000)
+        let destination = CLLocationCoordinate2D(latitude: 30.245000, longitude: 120.175000)
+        let routes = AMapRouteParser.transitRoutes(from: json, originGCJ: origin, destinationGCJ: destination)
+        XCTAssertEqual(routes.count, 1)
+        XCTAssertEqual(routes[0].fareText, "票价 2 元")
+        XCTAssertEqual(routes[0].coordinates.count, 2)
+    }
+
+    func testEmptyRouteObjectDoesNotThrow() {
+        let json: [String: Any] = ["route": [] as [Any]]
+        XCTAssertTrue(AMapRouteParser.pathRoutes(from: json, mode: .driving, fallbackPrefix: "驾车路线").isEmpty)
+        XCTAssertTrue(
+            AMapRouteParser.transitRoutes(
+                from: json,
+                originGCJ: CLLocationCoordinate2D(latitude: 30, longitude: 120),
+                destinationGCJ: CLLocationCoordinate2D(latitude: 30.1, longitude: 120.1)
+            ).isEmpty
+        )
+    }
+
+    func testTransitWithOnlyEmptyArraysDoesNotCreateARoute() {
+        let empty = [Any]()
+        let json: [String: Any] = [
+            "route": ["transits": [["segments": empty, "cost": empty, "polyline": empty]]]
+        ]
+        let routes = AMapRouteParser.transitRoutes(
+            from: json,
+            originGCJ: .init(latitude: 30.25, longitude: 120.16),
+            destinationGCJ: .init(latitude: 30.26, longitude: 120.18)
+        )
+        XCTAssertTrue(routes.isEmpty)
+    }
+
+    @MainActor
+    func testMapKitTransitWithKeyFallsBackFromEmptyV5ToV3() async throws {
+        let suite = "maps.transit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+        settings.setAMapKey("fixture")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [TransitFixtureProtocol.self]
+        let http = URLSession(configuration: config)
+        defer { http.invalidateAndCancel() }
+        let location = LocationService(manager: nil)
+        location.accept(CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: 30.2741, longitude: 120.1551),
+            altitude: 0,
+            horizontalAccuracy: 8,
+            verticalAccuracy: 8,
+            timestamp: Date()
+        ))
+        let session = MapSession(
+            library: LibraryStore(defaults: defaults),
+            settings: settings,
+            locationService: location,
+            amapTransitProvider: AMapWebProvider(settings: settings, session: http)
+        )
+        session.transportMode = .transit
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.25, longitude: 120.16)))
+        for _ in 0..<150 where session.isPlanningRoute {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let route = try XCTUnwrap(session.selectedRoute, session.routeError ?? "Missing route")
+        XCTAssertEqual(route.name, "地铁1号线")
+        XCTAssertEqual(route.durationSeconds, 720)
+        XCTAssertEqual(route.sourceLabel, "公交路线由高德提供")
+        XCTAssertEqual(route.segments.first?.kind, .transit)
+        XCTAssertFalse(route.isETAOnly)
+        XCTAssertFalse(session.showsTransitAssistActions)
+        XCTAssertEqual(settings.dataSource, .appleMapKit)
+    }
+
+    func testPOIParserConvertsGCJLocationAndIgnoresEmptyAddressArray() {
+        let pois: [[String: Any]] = [
+            [
+                "id": "B0001",
+                "name": "西湖",
+                "location": "120.148000,30.242000",
+                "address": [] as [Any],
+                "cityname": "杭州市",
+                "pname": "浙江省",
+                "adname": "西湖区",
+                "type": "风景名胜",
+                "citycode": "0571",
+                "adcode": "330106"
+            ]
+        ]
+        let places = AMapRouteParser.places(from: pois)
+        XCTAssertEqual(places.count, 1)
+        XCTAssertEqual(places[0].name, "西湖")
+        XCTAssertEqual(places[0].cityCode, "0571")
+        let gcj = CLLocationCoordinate2D(latitude: 30.242000, longitude: 120.148000)
+        let wgs = CoordinateTransform.gcj02ToWgs84(gcj)
+        XCTAssertEqual(places[0].coordinate.latitude, wgs.latitude, accuracy: 0.000001)
+        XCTAssertEqual(places[0].coordinate.longitude, wgs.longitude, accuracy: 0.000001)
+    }
+}
+
+private final class TransitFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "restapi.amap.com",
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let json: String
+        switch url.path {
+        case "/v3/geocode/regeo":
+            json = #"{"status":"1","regeocode":{"pois":[],"addressComponent":{"citycode":"0571","city":[],"adcode":[]}}}"#
+        case "/v5/direction/transit/integrated":
+            json = #"{"status":"1","route":{"transits":[{"segments":[],"polyline":[]}]}}"#
+        case "/v3/direction/transit/integrated":
+            json = """
+            {"status":"1","route":{"transits":[{"duration":"720","cost":[],"distance":"2600","segments":[
+              {"walking":[],"railway":[],"bus":{"buslines":[{"name":"地铁1号线","via_num":[],
+              "polyline":"120.16,30.27;120.17,30.25","arrival_stop":[]}]}}
+            ]}]}}
+            """
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
