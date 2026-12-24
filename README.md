@@ -1,4 +1,4 @@
-# 地图
+# Cleaned-Map
 
 Apple Maps 风格的原生 iOS 地图应用（v1 基线）。使用 Swift、SwiftUI、MapKit 与 Core Location，界面为简体中文，无广告、无第三方 SDK。
 
