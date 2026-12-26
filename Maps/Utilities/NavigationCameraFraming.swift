@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import MapKit
+import SwiftUI
 
 /// Places the navigation puck in the visible map, matching Apple / Google / AMap framing.
 ///

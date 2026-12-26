@@ -163,16 +163,13 @@ final class AppleMapKitProvider: MapDataProvider {
         }
         let mark = marks.first
         let name = mark?.name ?? mark?.thoroughfare ?? "地图选点"
-        let address = [
+        let address = Self.joinedAddress([
             mark?.administrativeArea,
             mark?.locality,
             mark?.subLocality,
             mark?.thoroughfare,
             mark?.subThoroughfare
-        ]
-        .compactMap { $0 }
-        .filter { !$0.isEmpty }
-        .joined()
+        ].compactMap { $0 }.filter { !$0.isEmpty })
         return Place(
             id: String(format: "geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
@@ -359,7 +356,19 @@ final class AppleMapKitProvider: MapDataProvider {
         .compactMap { $0 }
         .filter { !$0.isEmpty }
         if parts.isEmpty { return placemark.title }
-        return parts.joined()
+        return joinedAddress(parts)
+    }
+
+    static func joinedAddress(_ parts: [String]) -> String {
+        parts.reduce(into: "") { result, part in
+            guard !part.isEmpty else { return }
+            if result.isEmpty {
+                result = part
+                return
+            }
+            let needsSpace = result.last?.isASCII == true || part.first?.isASCII == true
+            result += (needsSpace ? " " : "") + part
+        }
     }
 
     private static func makeRoute(_ route: MKRoute, index: Int, mode: TransportMode) -> PlannedRoute {

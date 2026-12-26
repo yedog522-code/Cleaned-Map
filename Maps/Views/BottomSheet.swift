@@ -13,9 +13,10 @@ struct BottomSheetContainer: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let heights = detentHeights(in: proxy.size.height)
+            let availableHeight = max(proxy.size.height - keyboardHeight, 160)
+            let heights = detentHeights(in: availableHeight)
             let collapsed = heights[.collapsed] ?? 118
-            let large = heights[.large] ?? proxy.size.height * 0.92
+            let large = heights[.large] ?? availableHeight * 0.92
             let current = heights[session.detent] ?? collapsed
             let height = min(max(current - dragOffset, collapsed), large)
             let bottom = uiStyle.isLiquidGlass ? safeBottom + MapsChrome.sheetInsets(for: uiStyle).bottom : 0
@@ -26,6 +27,7 @@ struct BottomSheetContainer: View {
                     .allowsHitTesting(false)
                 sheetBody(height: height, heights: heights, collapsed: collapsed, large: large)
             }
+            .padding(.bottom, keyboardHeight)
             // Track only the resting height. The gesture is local to the card.
             .onChange(of: snappedInset, initial: true) { _, inset in
                 session.updateMapViewport(size: session.mapSize, topInset: session.mapTopInset, bottomInset: inset)
@@ -35,6 +37,9 @@ struct BottomSheetContainer: View {
         .ignoresSafeArea(edges: uiStyle.isLiquidGlass ? [] : .bottom)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
             keyboardHeight = keyboardOverlap(from: notification)
+            if keyboardHeight > 0, session.panel == .search || session.panel == .home {
+                session.detent = .large
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
@@ -58,7 +63,6 @@ struct BottomSheetContainer: View {
                 .gesture(sheetDragGesture(heights: heights, collapsed: collapsed, large: large, handleOnly: true))
 
             SheetContent(session: session, scrollAtTop: $scrollAtTop)
-                .padding(.bottom, keyboardHeight)
                 .contentShape(Rectangle())
                 .simultaneousGesture(sheetDragGesture(heights: heights, collapsed: collapsed, large: large, handleOnly: false))
         }
@@ -129,8 +133,15 @@ struct BottomSheetContainer: View {
         guard
             let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
         else { return 0 }
-        let screenHeight = UIScreen.main.bounds.height
-        return max(0, screenHeight - frame.minY)
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+        let bounds = window?.bounds ?? UIScreen.main.bounds
+        let keyboard = window?.convert(frame, from: nil) ?? frame
+        // Hidden or undocked keyboards sit at or below the bottom edge.
+        guard keyboard.minY < bounds.maxY - 1 else { return 0 }
+        return max(0, bounds.maxY - keyboard.minY)
     }
 }
 

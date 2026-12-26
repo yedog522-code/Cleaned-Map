@@ -177,7 +177,7 @@ struct NavigationRouteDetailsView: View {
                         session.setNavigationPerspective(perspective)
                     } label: {
                         VStack(spacing: 8) {
-                            Image(systemName: perspective == .threeD ? "view.3d" : "square")
+                            Image(systemName: perspective == .threeD ? "rotate.3d" : "square")
                                 .font(.title2)
                             Text(perspective.title)
                                 .font(.headline)

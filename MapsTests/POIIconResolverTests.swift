@@ -61,4 +61,20 @@ final class POIIconResolverTests: XCTestCase {
         place.categoryCode = "150500"
         XCTAssertEqual(POIIconResolver.style(for: place).kind, "subway")
     }
+
+    func testBrandNamesAndHotelNearMetroUsePlaceName() {
+        XCTAssertEqual(POIIconResolver.style(name: "星巴克(杭州东站店)").kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(name: "星巴克(景芳地铁站商业街店)").kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(name: "星巴克(浙江省人民医院店)").kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(name: "Mercure Hangzhou West Lake").kind, "hotel")
+        XCTAssertEqual(POIIconResolver.style(name: "Target", subtitle: "Stevens Creek Blvd").kind, "mall")
+        XCTAssertEqual(
+            POIIconResolver.style(
+                name: "Atour Hotel Hangzhou West Lake Hubin Fengqi Road Metro Station",
+                subtitle: "Yuewang Rd, Hangzhou"
+            ).kind,
+            "hotel"
+        )
+        XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "subway")
+    }
 }

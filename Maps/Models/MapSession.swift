@@ -598,7 +598,7 @@ final class MapSession {
         cancelRouteWork(clearResults: true)
         let token = routeGeneration.value
         let mode = transportMode
-        if mode == .transit { detent = .large }
+        detent = .large
 
         // The visible region is often centered on the destination. It isn't a route origin.
         guard let origin = locationService.coordinate else {
@@ -620,29 +620,20 @@ final class MapSession {
         routeTask = Task { [weak self] in
             guard let self, self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
             do {
-                var planned = try await planner.routes(from: origin, to: destination, mode: mode)
+                let planned = try await planner.routes(from: origin, to: destination, mode: mode)
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 guard !planned.isEmpty else { throw MapDataError.noResults }
-                if useAMapTransit || (mode == .transit && planner.source == .amap) {
-                    for index in planned.indices { planned[index].sourceLabel = "公交路线由高德提供" }
-                }
-                self.routes = planned
-                self.isPlanningRoute = false
-                self.showsTransitAssistActions = planned.first?.isETAOnly == true
-                self.transitAssistMessage = planned.first?.sourceLabel
-                if let plannedOrigin = self.lastRouteOrigin,
-                   let current = self.locationService.coordinate,
-                   self.panel == .directions,
-                   GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
-                    self.planRoutes()
-                    return
-                }
-                if self.mayFitResponse {
-                    self.followMode = .none
-                    self.fit(route: planned.first)
-                }
+                self.applyPlannedRoutes(planned, usedAMapTransit: useAMapTransit || (mode == .transit && planner.source == .amap))
             } catch {
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+                if await self.fallbackToAMapIfNeeded(
+                    origin: origin,
+                    destination: destination,
+                    mode: mode,
+                    token: token
+                ) {
+                    return
+                }
                 self.isPlanningRoute = false
                 self.showsTransitAssistActions = mode == .transit
                 if mode == .transit && !self.settings.hasAMapKey {
@@ -651,12 +642,62 @@ final class MapSession {
                     self.routeError = message
                 } else if case .missingAMapKey = error as? MapDataError {
                     self.routeError = MapDataError.missingAMapKey.errorDescription
+                } else if mode != .transit, CoordinateTransform.isInChina(origin), self.settings.dataSource == .appleMapKit {
+                    self.routeError = "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
                 } else {
                     self.routeError = mode == .transit
                         ? "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
                         : "暂时无法规划路线，请检查网络或更换出行方式后重试。"
                 }
             }
+        }
+    }
+
+    private func applyPlannedRoutes(_ planned: [PlannedRoute], usedAMapTransit: Bool, sourceLabel: String? = nil) {
+        var routes = planned
+        if usedAMapTransit {
+            for index in routes.indices { routes[index].sourceLabel = "公交路线由高德提供" }
+        } else if let sourceLabel {
+            for index in routes.indices { routes[index].sourceLabel = sourceLabel }
+        }
+        self.routes = routes
+        selectedRouteIndex = 0
+        isPlanningRoute = false
+        showsTransitAssistActions = routes.first?.isETAOnly == true
+        transitAssistMessage = routes.first?.sourceLabel
+        detent = .large
+        if let plannedOrigin = lastRouteOrigin,
+           let current = locationService.coordinate,
+           panel == .directions,
+           GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
+            planRoutes()
+            return
+        }
+        if mayFitResponse {
+            followMode = .none
+            fit(route: routes.first)
+        }
+    }
+
+    private func fallbackToAMapIfNeeded(
+        origin: CLLocationCoordinate2D,
+        destination: Place,
+        mode: TransportMode,
+        token: Int
+    ) async -> Bool {
+        guard !usesInjectedProvider,
+              mode != .transit,
+              settings.dataSource == .appleMapKit,
+              settings.hasAMapKey,
+              CoordinateTransform.isInChina(origin) else { return false }
+        do {
+            let planned = try await amapTransitProvider.routes(from: origin, to: destination, mode: mode)
+            guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return true }
+            guard !planned.isEmpty else { return false }
+            applyPlannedRoutes(planned, usedAMapTransit: false, sourceLabel: "路线由高德提供")
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -711,7 +752,7 @@ final class MapSession {
 
     func endNavigation() {
         panel = .directions
-        detent = .medium
+        detent = .large
         followMode = .none
         navigationMapOrientation = .compass
         navigationPerspective = .threeD
@@ -882,7 +923,7 @@ final class MapSession {
         return Self.coordinate(coordinate, movedMeters: meters, bearingDegrees: screenDownBearing)
     }
 
-    static func coordinate(
+    nonisolated static func coordinate(
         _ coordinate: CLLocationCoordinate2D,
         movedMeters: Double,
         bearingDegrees: CLLocationDirection

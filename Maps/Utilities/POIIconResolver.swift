@@ -71,6 +71,10 @@ enum POIIconResolver {
         if let structured = structuredStyle(category: category, categoryCode: categoryCode) {
             return structured
         }
+        // Prefer the place name so a hotel beside a metro station is not treated as transit.
+        if let named = keywordStyle(name.lowercased()) {
+            return named
+        }
         let haystack = [name, subtitle, category ?? ""]
             .joined(separator: " ")
             .lowercased()
@@ -163,16 +167,16 @@ enum POIIconResolver {
     }
 
     private static func keywordStyle(_ text: String) -> POIIconStyle? {
+        if matches(text, cafeKeywords) { return cafe }
+        if matches(text, restaurantKeywords) { return restaurant }
+        if matches(text, hospitalKeywords) { return hospital }
+        if matches(text, schoolKeywords) { return school }
+        if matches(text, hotelKeywords) { return hotel }
+        if matches(text, supermarketKeywords) { return supermarket }
         if matches(text, subwayKeywords) { return subway }
         if matches(text, railwayKeywords) { return railway }
         if matches(text, airportKeywords) { return airport }
         if matches(text, busKeywords) { return bus }
-        if matches(text, hospitalKeywords) { return hospital }
-        if matches(text, schoolKeywords) { return school }
-        if matches(text, hotelKeywords) { return hotel }
-        if matches(text, cafeKeywords) { return cafe }
-        if matches(text, restaurantKeywords) { return restaurant }
-        if matches(text, supermarketKeywords) { return supermarket }
         if matches(text, parkingKeywords) { return parking }
         if matches(text, chargingKeywords) { return charging }
         if matches(text, gasKeywords) { return gas }
@@ -215,8 +219,12 @@ enum POIIconResolver {
     private static let busKeywords = ["公交站", "公交车站", "bus stop", "bus station"]
     private static let hospitalKeywords = ["医院", "诊所", "药店", "hospital", "clinic", "pharmacy"]
     private static let schoolKeywords = ["大学", "中学", "小学", "学校", "university", "school", "college"]
-    private static let hotelKeywords = ["酒店", "宾馆", "民宿", "旅馆", "hotel", " inn", "resort", "全季", "如家", "汉庭", "亚朵"]
-    private static let cafeKeywords = ["咖啡", "奶茶", "cafe", "coffee", "tea"]
+    private static let hotelKeywords = [
+        "酒店", "宾馆", "民宿", "旅馆", "hotel", " inn", "resort",
+        "全季", "如家", "汉庭", "亚朵", "美居", "希尔顿", "万豪", "凯悦", "香格里拉", "洲际",
+        "mercure", "hilton", "marriott", "hyatt", "ibis", "sheraton", "westin", "atour", "holiday inn"
+    ]
+    private static let cafeKeywords = ["咖啡", "奶茶", "cafe", "coffee", "tea", "星巴克", "starbucks", "瑞幸", "luckin"]
     private static let restaurantKeywords = [
         "餐厅", "饭店", "美食", "烧烤", "火锅", "面馆", "小吃", "馄饨", "大包",
         "restaurant", "dining", "noodle"
@@ -228,7 +236,7 @@ enum POIIconResolver {
     private static let bankKeywords = ["银行", "bank", "atm"]
     private static let museumKeywords = ["博物馆", "教堂", "museum", "church"]
     private static let parkKeywords = ["公园", "景区", "park", "scenic"]
-    private static let mallKeywords = ["商场", "购物中心", "购物", "mall", "shopping", "嘉里中心"]
+    private static let mallKeywords = ["商场", "购物中心", "购物", "mall", "shopping", "嘉里中心", "target", "walmart", "沃尔玛", "宜家", "ikea"]
     private static let buildingKeywords = [
         "大厦", "写字楼", "商务中心", "building", "tower", "plaza", "skyline", "中心"
     ]
