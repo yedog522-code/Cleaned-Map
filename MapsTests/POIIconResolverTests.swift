@@ -130,6 +130,37 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("subway"))
         XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("MKPOICategoryHotel"))
         XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("050500"))
+        XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("150500|150600"))
         XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("餐饮服务;中餐厅;中餐厅"))
+        XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("1505"))
+        XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("cafe;hotel"))
+        XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("not-a-code"))
+    }
+
+    func testEnglishNonSubwayStationExitsResolveToTheirOwnCategory() {
+        XCTAssertEqual(
+            POIIconResolver.style(name: "Hangzhou East Railway Station Exit B").kind,
+            "railway"
+        )
+        XCTAssertNotEqual(
+            POIIconResolver.style(name: "Hangzhou East Railway Station Exit B").kind,
+            "subway"
+        )
+        XCTAssertEqual(POIIconResolver.style(name: "Bus Station Exit 2").kind, "bus")
+        XCTAssertNotEqual(POIIconResolver.style(name: "Bus Station Exit 2").kind, "subway")
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("Hangzhou East Railway Station Exit B"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("Bus Station Exit 2"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("Gas Station Exit 1"))
+        XCTAssertEqual(POIIconResolver.style(name: "Gas Station Exit 1").kind, "gas")
+        XCTAssertEqual(POIIconResolver.style(name: "Airport Exit 3").kind, "airport")
+    }
+
+    func testDirectionalSubwayStationNamesAreNotExcluded() {
+        XCTAssertEqual(POIIconResolver.style(name: "浦东站A口").kind, "subway")
+        XCTAssertTrue(POIIconResolver.matchesSubwayExit("浦东站A口"))
+        XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "subway")
+        XCTAssertFalse(POIIconResolver.isNonSubwayStationExit("浦东站A口"))
+        XCTAssertFalse(POIIconResolver.isNonSubwayStationExit("城北站"))
+        XCTAssertFalse(POIIconResolver.isNonSubwayStationExit("江北站"))
     }
 }

@@ -138,26 +138,20 @@ final class LibraryStore {
     }
 
     private func persist() {
-        favorites = favorites.map(Self.sanitizingCategoryCode)
-        recents = recents.map(Self.sanitizingCategoryCode)
-        Self.save(favorites, key: favoritesKey, defaults: defaults)
-        Self.save(recents, key: recentsKey, defaults: defaults)
+        Self.save(favorites.map(Self.sanitizingCategoryCode), key: favoritesKey, defaults: defaults)
+        Self.save(recents.map(Self.sanitizingCategoryCode), key: recentsKey, defaults: defaults)
     }
 
     private func persistFrequent() {
-        homePlace = homePlace.map(Self.sanitizingCategoryCode)
-        workPlace = workPlace.map(Self.sanitizingCategoryCode)
-        schoolPlace = schoolPlace.map(Self.sanitizingCategoryCode)
-        customFrequentPlaces = customFrequentPlaces.map { item in
-            var sanitized = item
-            sanitized.place = Self.sanitizingCategoryCode(item.place)
-            return sanitized
-        }
         let payload = FrequentPlacesPayload(
-            home: homePlace,
-            work: workPlace,
-            school: schoolPlace,
-            custom: customFrequentPlaces
+            home: homePlace.map(Self.sanitizingCategoryCode),
+            work: workPlace.map(Self.sanitizingCategoryCode),
+            school: schoolPlace.map(Self.sanitizingCategoryCode),
+            custom: customFrequentPlaces.map { item in
+                var sanitized = item
+                sanitized.place = Self.sanitizingCategoryCode(item.place)
+                return sanitized
+            }
         )
         if let data = try? JSONEncoder().encode(payload) {
             defaults.set(data, forKey: frequentKey)

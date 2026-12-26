@@ -145,4 +145,41 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.recents.first?.categoryCode, "150500")
         XCTAssertEqual(POIIconResolver.style(for: reloaded.favorites[0]).kind, "hotel")
     }
+
+    func testLoadingFrequentPlacesStripsLegacyInferredCategoryCodes() throws {
+        var home = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.15), name: "西湖")
+        home.categoryCode = "park"
+        var work = Place.fromCoordinate(.init(latitude: 30.28, longitude: 120.16), name: "公司")
+        work.categoryCode = "building"
+        var school = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.17), name: "浙江大学")
+        school.categoryCode = "school"
+        var customPlace = Place.fromCoordinate(.init(latitude: 30.25, longitude: 120.18), name: "星巴克咖啡")
+        customPlace.categoryCode = "cafe"
+        var structuredHome = home
+        structuredHome.categoryCode = "110101"
+
+        let payload = FrequentPlacesPayload(
+            home: home,
+            work: work,
+            school: school,
+            custom: [
+                FrequentPlace(id: "custom-1", title: "咖啡", symbolName: "star.fill", place: customPlace)
+            ]
+        )
+        defaults.set(try JSONEncoder().encode(payload), forKey: "maps.frequentPlaces")
+
+        let store = LibraryStore(defaults: defaults)
+        XCTAssertNil(store.homePlace?.categoryCode)
+        XCTAssertNil(store.workPlace?.categoryCode)
+        XCTAssertNil(store.schoolPlace?.categoryCode)
+        XCTAssertNil(store.customFrequentPlaces.first?.place.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: store.customFrequentPlaces[0].place).kind, "cafe")
+
+        store.setPlace(structuredHome, for: .home)
+        let reloaded = LibraryStore(defaults: defaults)
+        XCTAssertEqual(reloaded.homePlace?.categoryCode, "110101")
+        XCTAssertNil(reloaded.workPlace?.categoryCode)
+        XCTAssertNil(reloaded.schoolPlace?.categoryCode)
+        XCTAssertNil(reloaded.customFrequentPlaces.first?.place.categoryCode)
+    }
 }

@@ -95,14 +95,28 @@ enum POIIconResolver {
         return legacyInferredCategoryCodes.contains(code)
     }
 
-    /// Genuine structured codes: MapKit `MKPOICategory*`, AMap typecodes, or AMap `type` paths.
+    /// Genuine structured codes: MapKit `MKPOICategory*`, 6-digit AMap typecodes
+    /// (`150500` or `150500|150600`), or AMap `大类;中类;小类` type paths.
     static func isStructuredCategoryCode(_ raw: String?) -> Bool {
         let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isLegacyInferredCategoryCode(trimmed) else { return false }
         let code = trimmed.lowercased()
-        if code.contains("mkpoicategory") { return true }
-        if code.contains(";") { return true }
-        return code.filter(\.isNumber).count >= 4
+        if code.hasPrefix("mkpoicategory") { return true }
+        if isAMapTypePath(trimmed) { return true }
+        return !amapTypecodes(in: trimmed).isEmpty
+    }
+
+    static func amapTypecodes(in raw: String) -> [String] {
+        raw.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { $0.range(of: #"^\d{6}$"#, options: .regularExpression) != nil }
+    }
+
+    static func isAMapTypePath(_ raw: String) -> Bool {
+        let parts = raw.split(separator: ";", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard parts.count == 3 else { return false }
+        return parts.allSatisfy { !$0.isEmpty }
     }
 
     private static func structuredStyle(category: String?, categoryCode: String?) -> POIIconStyle? {
@@ -120,7 +134,7 @@ enum POIIconResolver {
         let code = raw.lowercased()
         guard !code.isEmpty, isStructuredCategoryCode(code) else { return nil }
 
-        if code.contains("mkpoicategory") {
+        if code.hasPrefix("mkpoicategory") {
             if code.contains("publictransport") { return subwayOrTransit(code) }
             if code.contains("airport") { return airport }
             if code.contains("restaurant") || code.contains("bakery") || code.contains("foodmarket") && code.contains("restaurant") {
@@ -140,27 +154,31 @@ enum POIIconResolver {
             if code.contains("bank") || code.contains("atm") { return bank }
         }
 
-        let digits = code.filter(\.isNumber)
-        if digits.count >= 4 {
-            if digits.hasPrefix("1505") { return subway }
-            if digits.hasPrefix("1502") { return railway }
-            if digits.hasPrefix("1504") || digits.hasPrefix("1507") { return bus }
-            if digits.hasPrefix("1501") { return airport }
-            if digits.hasPrefix("1509") { return parking }
-            if digits.hasPrefix("0111") { return charging }
-            if digits.hasPrefix("0101") { return gas }
-            if digits.hasPrefix("0505") { return cafe }
-            if digits.hasPrefix("05") { return restaurant }
-            if digits.hasPrefix("100") || digits.hasPrefix("10") { return hotel }
-            if digits.hasPrefix("0602") || digits.hasPrefix("0604") { return supermarket }
-            if digits.hasPrefix("0601") || digits.hasPrefix("06") { return mall }
-            if digits.hasPrefix("12") { return building }
-            if digits.hasPrefix("09") { return hospital }
-            if digits.hasPrefix("1412") || digits.hasPrefix("1413") { return school }
-            if digits.hasPrefix("1101") || digits.hasPrefix("1102") { return park }
-            if digits.hasPrefix("1401") || digits.hasPrefix("1402") { return museum }
-            if digits.hasPrefix("1601") { return bank }
+        for typecode in amapTypecodes(in: raw) {
+            if let mapped = styleForAMapTypecode(typecode) { return mapped }
         }
+        return nil
+    }
+
+    private static func styleForAMapTypecode(_ digits: String) -> POIIconStyle? {
+        if digits.hasPrefix("1505") { return subway }
+        if digits.hasPrefix("1502") { return railway }
+        if digits.hasPrefix("1504") || digits.hasPrefix("1507") { return bus }
+        if digits.hasPrefix("1501") { return airport }
+        if digits.hasPrefix("1509") { return parking }
+        if digits.hasPrefix("0111") { return charging }
+        if digits.hasPrefix("0101") { return gas }
+        if digits.hasPrefix("0505") { return cafe }
+        if digits.hasPrefix("05") { return restaurant }
+        if digits.hasPrefix("100") || digits.hasPrefix("10") { return hotel }
+        if digits.hasPrefix("0602") || digits.hasPrefix("0604") { return supermarket }
+        if digits.hasPrefix("0601") || digits.hasPrefix("06") { return mall }
+        if digits.hasPrefix("12") { return building }
+        if digits.hasPrefix("09") { return hospital }
+        if digits.hasPrefix("1412") || digits.hasPrefix("1413") { return school }
+        if digits.hasPrefix("1101") || digits.hasPrefix("1102") { return park }
+        if digits.hasPrefix("1401") || digits.hasPrefix("1402") { return museum }
+        if digits.hasPrefix("1601") { return bank }
         return nil
     }
 
@@ -228,14 +246,14 @@ enum POIIconResolver {
         return mentionsExit && mentionsSubway
     }
 
-    /// Train / coach / fuel exits share "站" and "出口" with metro names, so exclude them
+    /// Train / coach / fuel / airport exits share "Exit" with metro names, so exclude them
     /// unless the name is explicitly a subway / metro station.
     static func isNonSubwayStationExit(_ text: String) -> Bool {
         if mentionsExplicitSubway(text) { return false }
         if nonSubwayStationKeywords.contains(where: { text.contains($0) }) {
             return true
         }
-        return directionalRailStationSuffixes.contains { text.contains($0) }
+        return matches(text.lowercased(), nonSubwayStationEnglishKeywords)
     }
 
     private static func mentionsExplicitSubway(_ text: String) -> Bool {
@@ -269,14 +287,19 @@ enum POIIconResolver {
         "地铁", "地铁站", "轨道交通", "轻轨", "subway", "metro"
     ]
     private static let nonSubwayStationKeywords = [
-        "火车站", "高铁站", "加油站", "充电站", "汽车站", "客运站", "公交站"
+        "火车站", "高铁站", "动车站", "加油站", "充电站", "汽车站", "客运站", "公交站"
     ]
-    private static let directionalRailStationSuffixes = [
-        "东站", "南站", "西站", "北站"
+    private static let nonSubwayStationEnglishKeywords = [
+        "railway station", "train station", "bus station", "bus stop",
+        "gas station", "petrol station", "charging station", "coach station",
+        "ferry terminal", "airport"
     ]
-    private static let railwayKeywords = ["火车站", "高铁站", "高铁", "railway", "train station", "hongqiao railway"]
+    private static let railwayKeywords = [
+        "火车站", "高铁站", "动车站", "高铁", "railway station", "railway",
+        "train station", "hongqiao railway"
+    ]
     private static let airportKeywords = ["机场", "airport"]
-    private static let busKeywords = ["公交站", "公交车站", "bus stop", "bus station"]
+    private static let busKeywords = ["公交站", "公交车站", "bus stop", "bus station", "coach station"]
     private static let hospitalKeywords = ["医院", "诊所", "药店", "hospital", "clinic", "pharmacy"]
     private static let schoolKeywords = ["大学", "中学", "小学", "学校", "university", "school", "college"]
     private static let hotelKeywords = [
@@ -291,8 +314,8 @@ enum POIIconResolver {
     ]
     private static let supermarketKeywords = ["超市", "便利店", "菜场", "supermarket", "mart", "grocery"]
     private static let parkingKeywords = ["停车场", "停车", "parking"]
-    private static let chargingKeywords = ["充电站", "充电桩", "charging"]
-    private static let gasKeywords = ["加油站", "gas station", "petrol"]
+    private static let chargingKeywords = ["充电站", "充电桩", "charging station", "charging"]
+    private static let gasKeywords = ["加油站", "gas station", "petrol station", "petrol"]
     private static let bankKeywords = ["银行", "bank", "atm"]
     private static let museumKeywords = ["博物馆", "教堂", "museum", "church"]
     private static let parkKeywords = ["公园", "景区", "park", "scenic"]
