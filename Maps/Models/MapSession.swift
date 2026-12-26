@@ -966,7 +966,6 @@ final class MapSession {
         followMode = .heading
         navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
-        locationService.startHeadingUpdates()
         applyNavigationCamera()
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)

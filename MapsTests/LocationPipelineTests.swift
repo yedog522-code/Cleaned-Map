@@ -43,6 +43,17 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertEqual(service.coordinate?.longitude ?? 0, hangzhou.longitude, accuracy: 0.000001)
     }
 
+    func testNavigationWithoutSensorManagerKeepsInjectedFixAcrossStops() {
+        let service = authorizedService()
+        service.accept(fix(hangzhou, accuracy: 8, age: 0))
+        for walking in [false, true] {
+            service.setNavigating(true, walking: walking)
+            service.setNavigating(false)
+            XCTAssertNil(service.headingDegrees)
+            XCTAssertEqual(service.coordinate?.latitude, hangzhou.latitude)
+        }
+    }
+
     func testCoarseAndInvalidFixesAreRejected() {
         let service = authorizedService()
         service.accept(fix(hangzhou, accuracy: 12, age: 1))

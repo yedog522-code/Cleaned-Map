@@ -75,18 +75,21 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         if navigating {
             manager?.startUpdatingLocation()
             startHeadingUpdates()
+        } else {
+            manager?.stopUpdatingHeading()
+            headingDegrees = nil
         }
     }
 
     func start() {
         manager?.startUpdatingLocation()
-        startHeadingUpdates()
+        if isNavigating { startHeadingUpdates() }
     }
 
-    func startHeadingUpdates() {
-        guard CLLocationManager.headingAvailable() else { return }
-        manager?.headingFilter = 2
-        manager?.startUpdatingHeading()
+    private func startHeadingUpdates() {
+        guard let manager, CLLocationManager.headingAvailable() else { return }
+        manager.headingFilter = 2
+        manager.startUpdatingHeading()
     }
 
     func stop() {
@@ -124,7 +127,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let degrees = NavigationHeadingArrow.headingDegrees(from: newHeading)
         Task { @MainActor in
-            guard headingDegrees != degrees else { return }
+            guard isNavigating, !isDenied, headingDegrees != degrees else { return }
             headingDegrees = degrees
             onUpdate?()
         }
