@@ -193,13 +193,10 @@ final class AppleMapKitProvider: MapDataProvider {
             return suggestion
         }
         guard let completion = suggestion.completion else { return suggestion }
-        let results = try await searchPlaces(
-            query: suggestion.title,
-            category: nil,
-            near: suggestion.point?.coordinate,
-            region: nil,
-            completion: completion
-        )
+        // A badge lookup must not expand into multiple global text searches.
+        try Task.checkCancellation()
+        let results = try await perform(.text(MKLocalSearch.Request(completion: completion)))
+        try Task.checkCancellation()
         guard let match = POIIconResolver.bestCategoryMatch(
             forName: suggestion.title,
             near: suggestion.point,
@@ -544,6 +541,7 @@ enum MapKitDirectionsOrigin {
 private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchCompleterDelegate {
     private let completer = MKLocalSearchCompleter()
     private var continuation: CheckedContinuation<[SearchSuggestion], Error>?
+    private var timeout: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -558,7 +556,15 @@ private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchComp
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 self.continuation = continuation
+                timeout = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    self?.finish(.failure(URLError(.timedOut)))
+                }
                 completer.queryFragment = query
             }
         } onCancel: {
@@ -589,6 +595,8 @@ private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchComp
     private func finish(_ result: Result<[SearchSuggestion], Error>) {
         guard let continuation else { return }
         self.continuation = nil
+        timeout?.cancel()
+        timeout = nil
         completer.delegate = nil
         completer.cancel()
         continuation.resume(with: result)

@@ -71,6 +71,10 @@ final class AMapWebProvider: MapDataProvider {
         if let point = suggestion.point {
             var place = (try? await reverseGeocode(point.coordinate)) ?? Place.fromCoordinate(point.coordinate, name: suggestion.title)
             try Task.checkCancellation()
+            // Reverse geocoding may describe an unrelated nearby POI.
+            if place.poiId == nil || place.poiId != suggestion.poiId {
+                place = POIIconResolver.placeWithoutBorrowedCategory(place)
+            }
             place.id = suggestion.id
             place.name = suggestion.title
             if place.address == nil || place.address?.isEmpty == true {

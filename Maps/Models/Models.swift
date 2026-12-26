@@ -399,6 +399,11 @@ enum MapDataError: LocalizedError {
         }
     }
 
+    static func shouldPauseLookups(_ error: Error) -> Bool {
+        if case .throttled = searchFailure(error) { return true }
+        return isOffline(error) || error is CancellationError
+    }
+
     static func searchFailure(_ error: Error) -> MapDataError {
         if isOffline(error) { return .network("当前网络不可用，请联网后重试。") }
         if let known = error as? MapDataError { return known }

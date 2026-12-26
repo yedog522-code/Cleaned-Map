@@ -24,6 +24,10 @@ final class MockMapProvider: MapDataProvider {
     var routeHandler: ((TransportMode) -> [PlannedRoute])?
     var reverseHandler: ((CLLocationCoordinate2D) -> Place)?
     var suggestionCategoryHandler: ((SearchSuggestion) -> SearchSuggestion)?
+    var holdSuggestionCategory = false
+    var pendingCategory: CheckedContinuation<SearchSuggestion, Never>?
+    private(set) var categoryRequests = 0
+    private(set) var categoryCancelled = false
     private(set) var autocompleteQueries: [String] = []
     private(set) var searchQueries: [String] = []
     private(set) var routeModes: [TransportMode] = []
@@ -66,7 +70,12 @@ final class MockMapProvider: MapDataProvider {
     }
 
     func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
-        suggestionCategoryHandler?(suggestion) ?? suggestion
+        categoryRequests += 1
+        if holdSuggestionCategory {
+            defer { categoryCancelled = Task.isCancelled }
+            return await withCheckedContinuation { pendingCategory = $0 }
+        }
+        return suggestionCategoryHandler?(suggestion) ?? suggestion
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
@@ -356,6 +365,57 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { session.suggestions.first?.categoryCode == "MKPOICategoryHotel" }
         XCTAssertEqual(POIIconResolver.style(for: session.suggestions[0]).kind, "hotel")
         XCTAssertEqual(session.suggestions[0].title, "柏悦酒店")
+    }
+
+    func testDebounceCoalescesTypingAndWhitespaceOnlyEdits() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        for text in ["西", "西湖", " 西湖 "] { session.updateSearchText(text) }
+        try await waitFor { !session.isCompleting }
+        session.updateSearchText("西湖 ")
+        XCTAssertFalse(session.isCompleting)
+        XCTAssertEqual(provider.autocompleteQueries, ["西湖"])
+        XCTAssertEqual(session.searchText, "西湖 ")
+        XCTAssertEqual(session.suggestions.first?.title, "西湖")
+        session.collapseHome()
+    }
+
+    func testStaleCategoryCannotPopulateNextFragmentOrCache() async throws {
+        let provider = MockMapProvider()
+        let suggestion = SearchSuggestion(id: "1", title: "西湖", subtitle: "杭州", point: nil, poiId: nil)
+        provider.autocompleteHandler = { _ in [suggestion] }
+        provider.holdSuggestionCategory = true
+        let session = makeSession(provider: provider)
+        session.updateSearchText("西")
+        try await waitFor { provider.pendingCategory != nil }
+        session.updateSearchText("西湖")
+        provider.holdSuggestionCategory = false
+        var old = suggestion
+        old.categoryCode = "MKPOICategoryPark"
+        provider.pendingCategory?.resume(returning: old)
+        try await waitFor { provider.categoryCancelled && !session.isCompleting }
+        XCTAssertEqual(session.suggestions, [suggestion])
+        XCTAssertEqual(POIIconResolver.style(for: try XCTUnwrap(session.suggestions.first)).symbolName, "mappin")
+        session.collapseHome()
+    }
+
+    func testSameTextDifferentPOIsDoNotShareCategories() async throws {
+        let provider = MockMapProvider()
+        provider.autocompleteHandler = { id in
+            [SearchSuggestion(id: id, title: "广场", subtitle: "杭州", point: nil, poiId: id)]
+        }
+        provider.suggestionCategoryHandler = {
+            var result = $0
+            if result.poiId == "a" { result.categoryCode = "110101" }
+            return result
+        }
+        let session = makeSession(provider: provider)
+        session.updateSearchText("a")
+        try await waitFor { session.suggestions.first?.categoryCode == "110101" }
+        session.updateSearchText("b")
+        try await waitFor { provider.categoryRequests == 2 }
+        XCTAssertNil(session.suggestions.first?.categoryCode)
+        session.collapseHome()
     }
 
     func testClearingSearchDropsStaleAutocomplete() async throws {
