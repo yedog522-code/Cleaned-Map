@@ -162,6 +162,24 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(POIIconResolver.style(for: place).kind, "hotel")
     }
 
+    func testResolvingSuggestionDoesNotBorrowAnotherPlacesCategory() async throws {
+        var cafe = Place.fromCoordinate(hangzhou, name: "星巴克咖啡")
+        cafe.category = "咖啡"
+        cafe.categoryCode = "MKPOICategoryCafe"
+        let provider = AppleMapKitProvider { _ in [cafe] }
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+
+        let place = try await provider.resolve(suggestion, near: hangzhou)
+        XCTAssertNil(place.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "place")
+    }
+
     func testSuggestionCategoryLookupDoesNotWriteCoordinateOntoSuggestion() async throws {
         var hotel = Place.fromCoordinate(hangzhou, name: "柏悦酒店")
         hotel.category = "酒店"

@@ -179,4 +179,25 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertEqual(carried.categoryCode, "MKPOICategoryHotel")
         XCTAssertEqual(POIIconResolver.style(for: carried).kind, "hotel")
     }
+
+    func testMatchingResolvedPlaceIgnoresDifferentlyNamedFirstResult() {
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        var cafe = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "星巴克咖啡")
+        cafe.categoryCode = "MKPOICategoryCafe"
+        var hotel = Place.fromCoordinate(.init(latitude: 30.2742, longitude: 120.1552), name: "柏悦酒店")
+        hotel.categoryCode = "MKPOICategoryHotel"
+
+        XCTAssertEqual(
+            POIIconResolver.matchingResolvedPlace(for: suggestion, in: [cafe, hotel])?.categoryCode,
+            "MKPOICategoryHotel"
+        )
+        XCTAssertNil(POIIconResolver.matchingResolvedPlace(for: suggestion, in: [cafe]))
+        XCTAssertNil(POIIconResolver.placeWithoutBorrowedCategory(cafe).categoryCode)
+    }
 }

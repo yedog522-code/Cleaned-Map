@@ -88,7 +88,8 @@ final class MapSession {
     private var reverseGeocodeGeneration = RequestGeneration()
     private var assignmentGeneration = RequestGeneration()
     private var categoryBackfillGeneration = RequestGeneration()
-    private var categoryBackfillInFlight = false
+    private var categoryBackfillSequence = 0
+    private var categoryBackfillInFlightSequence: Int?
     private var categoryBackfillNeedsRerun = false
     @ObservationIgnored private var categoryBackfillProvider: MapDataProvider?
     @ObservationIgnored private var suggestionCategoryTask: Task<Void, Never>?
@@ -194,7 +195,8 @@ final class MapSession {
         library.resetCategoryLookupSession()
         suggestionCategoryCache.removeAll()
         _ = categoryBackfillGeneration.bump()
-        categoryBackfillInFlight = false
+        categoryBackfillSequence += 1
+        categoryBackfillInFlightSequence = nil
         categoryBackfillNeedsRerun = false
         Task { await backfillLibraryCategories() }
         if source == .amap && !settings.hasAMapKey {
@@ -516,13 +518,15 @@ final class MapSession {
     }
 
     func backfillLibraryCategories() async {
-        if categoryBackfillInFlight, categoryBackfillProvider === provider {
+        if categoryBackfillInFlightSequence != nil, categoryBackfillProvider === provider {
             categoryBackfillNeedsRerun = true
             return
         }
+        categoryBackfillSequence += 1
+        let sequence = categoryBackfillSequence
         let token = categoryBackfillGeneration.value
         let provider = self.provider
-        categoryBackfillInFlight = true
+        categoryBackfillInFlightSequence = sequence
         categoryBackfillProvider = provider
         categoryBackfillNeedsRerun = false
         await library.backfillMissingCategories(
@@ -532,13 +536,21 @@ final class MapSession {
             delayNanoseconds: 350_000_000,
             shouldApply: { [weak self] in
                 guard let self else { return false }
-                return self.categoryBackfillGeneration.isCurrent(token) && self.provider === provider
+                return self.categoryBackfillGeneration.isCurrent(token)
+                    && self.categoryBackfillSequence == sequence
+                    && self.provider === provider
             }
         )
-        let shouldRerun = categoryBackfillNeedsRerun && categoryBackfillGeneration.isCurrent(token) && self.provider === provider
-        categoryBackfillInFlight = false
-        categoryBackfillProvider = nil
-        categoryBackfillNeedsRerun = false
+        let isCurrent = categoryBackfillInFlightSequence == sequence
+        let shouldRerun = isCurrent
+            && categoryBackfillNeedsRerun
+            && categoryBackfillGeneration.isCurrent(token)
+            && self.provider === provider
+        if isCurrent {
+            categoryBackfillInFlightSequence = nil
+            categoryBackfillProvider = nil
+            categoryBackfillNeedsRerun = false
+        }
         if shouldRerun {
             await backfillLibraryCategories()
         }

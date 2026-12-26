@@ -154,6 +154,22 @@ enum POIIconResolver {
         return clustered ? first : nil
     }
 
+    /// Picks a search result for a suggestion only when the normalized name matches.
+    /// A differently named first result must not contribute its category.
+    static func matchingResolvedPlace(for suggestion: SearchSuggestion, in results: [Place]) -> Place? {
+        if let match = bestCategoryMatch(forName: suggestion.title, near: suggestion.point, in: results) {
+            return match
+        }
+        return results.first { namesMatch($0.name, suggestion.title) }
+    }
+
+    static func placeWithoutBorrowedCategory(_ place: Place) -> Place {
+        var cleaned = place
+        cleaned.category = nil
+        cleaned.categoryCode = nil
+        return cleaned
+    }
+
     static func carryingSuggestionCategory(_ place: Place, from suggestion: SearchSuggestion) -> Place {
         var resolved = place
         if resolved.categoryCode == nil || !isStructuredCategoryCode(resolved.categoryCode) {

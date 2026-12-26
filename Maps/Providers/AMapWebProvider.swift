@@ -80,12 +80,14 @@ final class AMapWebProvider: MapDataProvider {
             return POIIconResolver.carryingSuggestionCategory(place, from: suggestion)
         }
         let results = try await search(query: suggestion.title, near: coordinate, region: nil)
-        guard let match = POIIconResolver.bestCategoryMatch(
-            forName: suggestion.title,
-            near: suggestion.point,
-            in: results
-        ) ?? results.first else { throw MapDataError.noResults }
-        return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+        if let match = POIIconResolver.matchingResolvedPlace(for: suggestion, in: results) {
+            return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+        }
+        guard let first = results.first else { throw MapDataError.noResults }
+        return POIIconResolver.carryingSuggestionCategory(
+            POIIconResolver.placeWithoutBorrowedCategory(first),
+            from: suggestion
+        )
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {

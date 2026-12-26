@@ -122,12 +122,14 @@ final class AppleMapKitProvider: MapDataProvider {
             let places = try await searchPlaces(
                 query: suggestion.title, category: nil, near: coordinate, region: nil, completion: suggestion.completion
             )
-            if let match = POIIconResolver.bestCategoryMatch(
-                forName: suggestion.title,
-                near: suggestion.point,
-                in: places
-            ) ?? places.first(where: { POIIconResolver.namesMatch($0.name, suggestion.title) }) ?? places.first {
+            if let match = POIIconResolver.matchingResolvedPlace(for: suggestion, in: places) {
                 return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+            }
+            if let first = places.first {
+                return POIIconResolver.carryingSuggestionCategory(
+                    POIIconResolver.placeWithoutBorrowedCategory(first),
+                    from: suggestion
+                )
             }
             throw MapDataError.noResults
         }
@@ -163,8 +165,14 @@ final class AppleMapKitProvider: MapDataProvider {
         let places = try await searchPlaces(
             query: suggestion.title, category: nil, near: coordinate, region: nil, completion: suggestion.completion
         )
+        if let match = POIIconResolver.matchingResolvedPlace(for: suggestion, in: places) {
+            return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+        }
         guard let first = places.first else { throw MapDataError.noResults }
-        return POIIconResolver.carryingSuggestionCategory(first, from: suggestion)
+        return POIIconResolver.carryingSuggestionCategory(
+            POIIconResolver.placeWithoutBorrowedCategory(first),
+            from: suggestion
+        )
     }
 
     func lookupStructuredCategory(for place: Place) async throws -> Place? {
