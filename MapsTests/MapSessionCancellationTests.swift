@@ -142,6 +142,43 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTFail("Timed out waiting for state", file: file, line: line)
     }
 
+    func testResolvingSuggestionKeepsFilledCategoryAfterReverseGeocode() async throws {
+        var hotel = Place.fromCoordinate(hangzhou, name: "柏悦酒店")
+        hotel.category = "酒店"
+        hotel.categoryCode = "MKPOICategoryHotel"
+        let provider = AppleMapKitProvider { _ in [hotel] }
+        var suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: GeoPoint(hangzhou),
+            poiId: nil
+        )
+        suggestion.category = "酒店"
+        suggestion.categoryCode = "MKPOICategoryHotel"
+
+        let place = try await provider.resolve(suggestion, near: hangzhou)
+        XCTAssertEqual(place.categoryCode, "MKPOICategoryHotel")
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "hotel")
+    }
+
+    func testSuggestionCategoryLookupDoesNotWriteCoordinateOntoSuggestion() async throws {
+        var hotel = Place.fromCoordinate(hangzhou, name: "柏悦酒店")
+        hotel.category = "酒店"
+        hotel.categoryCode = "MKPOICategoryHotel"
+        let provider = AppleMapKitProvider { _ in [hotel] }
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        let resolved = try await provider.lookupSuggestionCategory(suggestion)
+        XCTAssertNil(resolved.point)
+        XCTAssertNil(resolved.categoryCode)
+    }
+
     func testParkCategoryRetriesMKErrorFiveAsNearbyText() async throws {
         XCTAssertEqual(MKError.Code.loadingThrottled.rawValue, 3)
         XCTAssertEqual(MKError.Code.placemarkNotFound.rawValue, 4)

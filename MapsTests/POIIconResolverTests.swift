@@ -143,6 +143,40 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertNil(POIIconResolver.bestCategoryMatch(for: saved, in: [nearbyCafe]))
         XCTAssertNil(POIIconResolver.bestCategoryMatch(for: saved, in: [farHotel]))
         XCTAssertTrue(POIIconResolver.namesMatch("柏悦酒店", "柏悦酒店(西湖店)"))
+        XCTAssertTrue(POIIconResolver.namesMatch(" 柏悦酒店 ", "柏悦酒店"))
+        XCTAssertFalse(POIIconResolver.namesMatch("西湖", "西湖公园"))
         XCTAssertFalse(POIIconResolver.namesMatch("柏悦酒店", "星巴克咖啡"))
+    }
+
+    func testBestCategoryMatchWithoutCoordinateRequiresUnambiguousCluster() {
+        var westLake = Place.fromCoordinate(.init(latitude: 30.2420, longitude: 120.1480), name: "西湖")
+        westLake.categoryCode = "MKPOICategoryPark"
+        var westLakePark = Place.fromCoordinate(.init(latitude: 30.2421, longitude: 120.1481), name: "西湖公园")
+        westLakePark.categoryCode = "MKPOICategoryPark"
+        var farBranch = Place.fromCoordinate(.init(latitude: 31.2304, longitude: 121.4737), name: "西湖")
+        farBranch.categoryCode = "MKPOICategoryPark"
+
+        XCTAssertEqual(
+            POIIconResolver.bestCategoryMatch(forName: "西湖", near: nil, in: [westLake, westLakePark])?.name,
+            "西湖"
+        )
+        XCTAssertNil(POIIconResolver.bestCategoryMatch(forName: "西湖", near: nil, in: [westLake, farBranch]))
+    }
+
+    func testCarryingSuggestionCategoryKeepsResolvedProviderCode() {
+        var suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        suggestion.category = "酒店"
+        suggestion.categoryCode = "MKPOICategoryHotel"
+        let geocoded = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
+        XCTAssertNil(geocoded.categoryCode)
+        let carried = POIIconResolver.carryingSuggestionCategory(geocoded, from: suggestion)
+        XCTAssertEqual(carried.categoryCode, "MKPOICategoryHotel")
+        XCTAssertEqual(POIIconResolver.style(for: carried).kind, "hotel")
     }
 }

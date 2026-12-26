@@ -77,15 +77,15 @@ final class AMapWebProvider: MapDataProvider {
                 place.address = suggestion.subtitle
             }
             place.poiId = suggestion.poiId
-            if place.categoryCode == nil {
-                place.category = suggestion.category ?? place.category
-                place.categoryCode = suggestion.categoryCode
-            }
-            return place
+            return POIIconResolver.carryingSuggestionCategory(place, from: suggestion)
         }
         let results = try await search(query: suggestion.title, near: coordinate, region: nil)
-        guard let first = results.first else { throw MapDataError.noResults }
-        return first
+        guard let match = POIIconResolver.bestCategoryMatch(
+            forName: suggestion.title,
+            near: suggestion.point,
+            in: results
+        ) ?? results.first else { throw MapDataError.noResults }
+        return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {

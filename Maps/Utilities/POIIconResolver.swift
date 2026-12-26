@@ -103,9 +103,15 @@ enum POIIconResolver {
     static let categoryMatchMaxDistance: CLLocationDistance = 150
 
     static func normalizedPlaceName(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: " ", with: "")
+        var text = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let parenthetical = [#"\([^)]*\)"#, #"（[^）]*）"#, #"\[[^\]]*\]"#]
+        for pattern in parenthetical {
+            text = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        let removable = CharacterSet.whitespacesAndNewlines
+            .union(.punctuationCharacters)
+            .union(.symbols)
+        return String(text.unicodeScalars.filter { !removable.contains($0) })
     }
 
     /// Name match used only to confirm a provider result is the same saved place.
@@ -113,8 +119,8 @@ enum POIIconResolver {
     static func namesMatch(_ lhs: String, _ rhs: String) -> Bool {
         let a = normalizedPlaceName(lhs)
         let b = normalizedPlaceName(rhs)
-        guard a.count >= 2, b.count >= 2 else { return false }
-        return a == b || a.contains(b) || b.contains(a)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return a == b
     }
 
     static func bestCategoryMatch(
@@ -141,7 +147,22 @@ enum POIIconResolver {
             }
             return match.point.distance(to: point) <= maxDistance ? match : nil
         }
-        return named.first { normalizedPlaceName($0.name) == normalizedPlaceName(name) } ?? named.first
+        // Without a coordinate, only accept an unambiguous same-name cluster.
+        let codes = Set(named.compactMap(\.categoryCode))
+        guard codes.count == 1, let first = named.first else { return nil }
+        let clustered = named.allSatisfy { $0.point.distance(to: first.point) <= maxDistance }
+        return clustered ? first : nil
+    }
+
+    static func carryingSuggestionCategory(_ place: Place, from suggestion: SearchSuggestion) -> Place {
+        var resolved = place
+        if resolved.categoryCode == nil || !isStructuredCategoryCode(resolved.categoryCode) {
+            if isStructuredCategoryCode(suggestion.categoryCode) {
+                resolved.category = suggestion.category ?? resolved.category
+                resolved.categoryCode = suggestion.categoryCode
+            }
+        }
+        return resolved
     }
 
     private static func styleForCode(_ raw: String?) -> POIIconStyle? {
