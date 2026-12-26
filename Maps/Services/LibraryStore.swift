@@ -91,14 +91,24 @@ final class LibraryStore {
         if isFavorite(place) {
             favorites.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
         } else {
-            favorites.insert(place, at: 0)
+            favorites.insert(Self.placeByPersistingCategory(place), at: 0)
         }
         persist()
     }
 
+    /// Keep structured category fields, and fill them from the name when older records lack them.
+    static func placeByPersistingCategory(_ place: Place) -> Place {
+        var stored = place
+        let style = POIIconResolver.style(for: place)
+        if stored.categoryCode == nil || stored.categoryCode?.isEmpty == true {
+            stored.categoryCode = style.kind == "place" ? stored.categoryCode : style.kind
+        }
+        return stored
+    }
+
     func addRecent(_ place: Place) {
         recents.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
-        recents.insert(place, at: 0)
+        recents.insert(Self.placeByPersistingCategory(place), at: 0)
         if recents.count > maxRecents {
             recents = Array(recents.prefix(maxRecents))
         }

@@ -1,0 +1,235 @@
+import SwiftUI
+
+enum POIBadgeTint: String, Equatable {
+    case blue
+    case cyan
+    case teal
+    case sky
+    case orange
+    case brown
+    case purple
+    case amber
+    case yellow
+    case indigo
+    case red
+    case green
+    case pink
+
+    var color: Color {
+        switch self {
+        case .blue: return MapsTheme.blue
+        case .cyan: return Color(red: 0.20, green: 0.68, blue: 0.90)
+        case .teal: return Color(red: 0.18, green: 0.62, blue: 0.62)
+        case .sky: return Color(red: 0.35, green: 0.68, blue: 0.98)
+        case .orange: return Color(red: 0.96, green: 0.55, blue: 0.16)
+        case .brown: return Color(red: 0.62, green: 0.42, blue: 0.24)
+        case .purple: return Color(red: 0.56, green: 0.35, blue: 0.86)
+        case .amber: return Color(red: 0.93, green: 0.68, blue: 0.13)
+        case .yellow: return Color(red: 0.90, green: 0.72, blue: 0.16)
+        case .indigo: return Color(red: 0.35, green: 0.40, blue: 0.72)
+        case .red: return Color(red: 0.90, green: 0.27, blue: 0.27)
+        case .green: return Color(red: 0.30, green: 0.68, blue: 0.38)
+        case .pink: return Color(red: 0.86, green: 0.40, blue: 0.58)
+        }
+    }
+}
+
+struct POIIconStyle: Equatable {
+    var symbolName: String
+    var tint: POIBadgeTint
+    var kind: String
+
+    var color: Color { tint.color }
+}
+
+/// Maps structured POI categories and Chinese / English names onto Apple Maps-style badges.
+enum POIIconResolver {
+    static func style(for place: Place) -> POIIconStyle {
+        style(
+            name: place.name,
+            subtitle: [place.address, place.category].compactMap { $0 }.joined(separator: " "),
+            category: place.category,
+            categoryCode: place.categoryCode
+        )
+    }
+
+    static func style(for suggestion: SearchSuggestion) -> POIIconStyle {
+        style(
+            name: suggestion.title,
+            subtitle: suggestion.subtitle,
+            category: suggestion.category,
+            categoryCode: suggestion.categoryCode
+        )
+    }
+
+    static func style(
+        name: String,
+        subtitle: String = "",
+        category: String? = nil,
+        categoryCode: String? = nil
+    ) -> POIIconStyle {
+        if let structured = structuredStyle(category: category, categoryCode: categoryCode) {
+            return structured
+        }
+        let haystack = [name, subtitle, category ?? ""]
+            .joined(separator: " ")
+            .lowercased()
+        return keywordStyle(haystack) ?? POIIconStyle(symbolName: "mappin", tint: .blue, kind: "place")
+    }
+
+    private static func structuredStyle(category: String?, categoryCode: String?) -> POIIconStyle? {
+        let code = (categoryCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let mapped = styleForCode(code) { return mapped }
+        if let category, let mapped = styleForCode(category) { return mapped }
+        if let category {
+            return keywordStyle(category.lowercased())
+        }
+        return nil
+    }
+
+    private static func styleForCode(_ raw: String) -> POIIconStyle? {
+        let code = raw.lowercased()
+        guard !code.isEmpty else { return nil }
+
+        switch code {
+        case "subway": return subway
+        case "railway": return railway
+        case "bus": return bus
+        case "airport": return airport
+        case "restaurant": return restaurant
+        case "cafe": return cafe
+        case "hotel": return hotel
+        case "supermarket": return supermarket
+        case "mall": return mall
+        case "building": return building
+        case "hospital": return hospital
+        case "school": return school
+        case "park": return park
+        case "museum": return museum
+        case "parking": return parking
+        case "gas": return gas
+        case "charging": return charging
+        case "bank": return bank
+        default: break
+        }
+
+        if code.contains("mkpoicategory") {
+            if code.contains("publictransport") { return subwayOrTransit(code) }
+            if code.contains("airport") { return airport }
+            if code.contains("restaurant") || code.contains("bakery") || code.contains("foodmarket") && code.contains("restaurant") {
+                return restaurant
+            }
+            if code.contains("cafe") { return cafe }
+            if code.contains("hotel") { return hotel }
+            if code.contains("foodmarket") { return supermarket }
+            if code.contains("store") { return mall }
+            if code.contains("hospital") || code.contains("pharmacy") { return hospital }
+            if code.contains("school") || code.contains("university") { return school }
+            if code.contains("park") || code.contains("nationalpark") || code.contains("beach") { return park }
+            if code.contains("museum") { return museum }
+            if code.contains("parking") { return parking }
+            if code.contains("gasstation") { return gas }
+            if code.contains("evcharger") { return charging }
+            if code.contains("bank") || code.contains("atm") { return bank }
+        }
+
+        let digits = code.filter(\.isNumber)
+        if digits.count >= 4 {
+            if digits.hasPrefix("1505") { return subway }
+            if digits.hasPrefix("1502") { return railway }
+            if digits.hasPrefix("1504") || digits.hasPrefix("1507") { return bus }
+            if digits.hasPrefix("1501") { return airport }
+            if digits.hasPrefix("1509") { return parking }
+            if digits.hasPrefix("0111") { return charging }
+            if digits.hasPrefix("0101") { return gas }
+            if digits.hasPrefix("0505") { return cafe }
+            if digits.hasPrefix("05") { return restaurant }
+            if digits.hasPrefix("100") || digits.hasPrefix("10") { return hotel }
+            if digits.hasPrefix("0602") || digits.hasPrefix("0604") { return supermarket }
+            if digits.hasPrefix("0601") || digits.hasPrefix("06") { return mall }
+            if digits.hasPrefix("12") { return building }
+            if digits.hasPrefix("09") { return hospital }
+            if digits.hasPrefix("1412") || digits.hasPrefix("1413") { return school }
+            if digits.hasPrefix("1101") || digits.hasPrefix("1102") { return park }
+            if digits.hasPrefix("1401") || digits.hasPrefix("1402") { return museum }
+            if digits.hasPrefix("1601") { return bank }
+        }
+        return nil
+    }
+
+    private static func subwayOrTransit(_ code: String) -> POIIconStyle {
+        if code.contains("airport") { return airport }
+        return subway
+    }
+
+    private static func keywordStyle(_ text: String) -> POIIconStyle? {
+        if matches(text, subwayKeywords) { return subway }
+        if matches(text, railwayKeywords) { return railway }
+        if matches(text, airportKeywords) { return airport }
+        if matches(text, busKeywords) { return bus }
+        if matches(text, hospitalKeywords) { return hospital }
+        if matches(text, schoolKeywords) { return school }
+        if matches(text, hotelKeywords) { return hotel }
+        if matches(text, cafeKeywords) { return cafe }
+        if matches(text, restaurantKeywords) { return restaurant }
+        if matches(text, supermarketKeywords) { return supermarket }
+        if matches(text, parkingKeywords) { return parking }
+        if matches(text, chargingKeywords) { return charging }
+        if matches(text, gasKeywords) { return gas }
+        if matches(text, bankKeywords) { return bank }
+        if matches(text, museumKeywords) { return museum }
+        if matches(text, parkKeywords) { return park }
+        if matches(text, mallKeywords) { return mall }
+        if matches(text, buildingKeywords) { return building }
+        return nil
+    }
+
+    private static func matches(_ text: String, _ keywords: [String]) -> Bool {
+        keywords.contains { text.contains($0) }
+    }
+
+    private static let subway = POIIconStyle(symbolName: "tram.fill", tint: .cyan, kind: "subway")
+    private static let railway = POIIconStyle(symbolName: "train.side.front.car", tint: .blue, kind: "railway")
+    private static let bus = POIIconStyle(symbolName: "bus.fill", tint: .teal, kind: "bus")
+    private static let airport = POIIconStyle(symbolName: "airplane", tint: .sky, kind: "airport")
+    private static let restaurant = POIIconStyle(symbolName: "fork.knife", tint: .orange, kind: "restaurant")
+    private static let cafe = POIIconStyle(symbolName: "cup.and.saucer.fill", tint: .brown, kind: "cafe")
+    private static let hotel = POIIconStyle(symbolName: "bed.double.fill", tint: .purple, kind: "hotel")
+    private static let supermarket = POIIconStyle(symbolName: "cart.fill", tint: .amber, kind: "supermarket")
+    private static let mall = POIIconStyle(symbolName: "bag.fill", tint: .yellow, kind: "mall")
+    private static let building = POIIconStyle(symbolName: "building.2.fill", tint: .indigo, kind: "building")
+    private static let hospital = POIIconStyle(symbolName: "cross.case.fill", tint: .red, kind: "hospital")
+    private static let school = POIIconStyle(symbolName: "graduationcap.fill", tint: .brown, kind: "school")
+    private static let park = POIIconStyle(symbolName: "tree.fill", tint: .green, kind: "park")
+    private static let museum = POIIconStyle(symbolName: "building.columns.fill", tint: .pink, kind: "museum")
+    private static let parking = POIIconStyle(symbolName: "parkingsign", tint: .blue, kind: "parking")
+    private static let gas = POIIconStyle(symbolName: "fuelpump.fill", tint: .orange, kind: "gas")
+    private static let charging = POIIconStyle(symbolName: "bolt.car.fill", tint: .green, kind: "charging")
+    private static let bank = POIIconStyle(symbolName: "banknote.fill", tint: .green, kind: "bank")
+
+    private static let subwayKeywords = [
+        "地铁", "轨道交通",         "subway", "metro", "exit", "出口"
+    ]
+    private static let railwayKeywords = ["火车站", "高铁站", "高铁", "railway", "train station", "hongqiao railway"]
+    private static let airportKeywords = ["机场", "airport"]
+    private static let busKeywords = ["公交站", "公交车站", "bus stop", "bus station"]
+    private static let hospitalKeywords = ["医院", "诊所", "药店", "hospital", "clinic", "pharmacy"]
+    private static let schoolKeywords = ["大学", "中学", "小学", "学校", "university", "school", "college"]
+    private static let hotelKeywords = ["酒店", "宾馆", "民宿", "旅馆", "hotel", " inn", "resort", "全季", "如家", "汉庭", "亚朵"]
+    private static let cafeKeywords = ["咖啡", "奶茶", "cafe", "coffee", "tea"]
+    private static let restaurantKeywords = [
+        "餐厅", "饭店", "美食", "烧烤", "火锅", "面馆", "小吃", "馄饨", "大包",
+        "restaurant", "dining", "noodle"
+    ]
+    private static let supermarketKeywords = ["超市", "便利店", "菜场", "supermarket", "mart", "grocery"]
+    private static let parkingKeywords = ["停车场", "停车", "parking"]
+    private static let chargingKeywords = ["充电站", "充电桩", "charging"]
+    private static let gasKeywords = ["加油站", "gas station", "petrol"]
+    private static let bankKeywords = ["银行", "bank", "atm"]
+    private static let museumKeywords = ["博物馆", "教堂", "museum", "church"]
+    private static let parkKeywords = ["公园", "景区", "park", "scenic"]
+    private static let mallKeywords = ["商场", "购物中心", "购物", "mall", "shopping", "嘉里中心"]
+    private static let buildingKeywords = [
+        "大厦", "写字楼", "商务中心", "building", "tower", "plaza", "skyline", "中心"
+    ]
+}

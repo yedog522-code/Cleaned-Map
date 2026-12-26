@@ -30,6 +30,8 @@
 		69C693DCD0B206E0DD12845F /* AMapRouteParserTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7794CD310BE03918D553753 /* AMapRouteParserTests.swift */; };
 		78ADCCE2AE5819CD6D13E04D /* CoordinateTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20FA3300EFE47318C79487EA /* CoordinateTransform.swift */; };
 		A1B2C3D4E5F60718293A4B01 /* NavigationCameraFraming.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B02 /* NavigationCameraFraming.swift */; };
+		D4E5F60718293A4B5C6D7E01 /* POIIconResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E02 /* POIIconResolver.swift */; };
+		D4E5F60718293A4B5C6D7E03 /* POIIconResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E5F60718293A4B5C6D7E04 /* POIIconResolverTests.swift */; };
 		A1B2C3D4E5F60718293A4B03 /* NavigationCameraFramingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B04 /* NavigationCameraFramingTests.swift */; };
 		7C1ABB6A01B7DDB037613C7E /* FrequentPlacesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86C4044B003419B2CD368A33 /* FrequentPlacesView.swift */; };
 		7E503C887614A2AEE2A21450 /* MapCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A94AD042860811A9FF5E538 /* MapCanvasView.swift */; };
@@ -97,6 +99,8 @@
 		1A25CABE7D3408744FFED294 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
 		20FA3300EFE47318C79487EA /* CoordinateTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoordinateTransform.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B02 /* NavigationCameraFraming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationCameraFraming.swift; sourceTree = "<group>"; };
+		D4E5F60718293A4B5C6D7E02 /* POIIconResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = POIIconResolver.swift; sourceTree = "<group>"; };
+		D4E5F60718293A4B5C6D7E04 /* POIIconResolverTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = POIIconResolverTests.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B04 /* NavigationCameraFramingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationCameraFramingTests.swift; sourceTree = "<group>"; };
 		27ED62D2BFFA47E469564D49 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		2F0C9AD95B3872AD854ACE05 /* AMapJSONTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AMapJSONTests.swift; sourceTree = "<group>"; };
@@ -151,6 +155,7 @@
 				20FA3300EFE47318C79487EA /* CoordinateTransform.swift */,
 				B18E95CBD1B8C941889B760B /* Formatters.swift */,
 				A1B2C3D4E5F60718293A4B02 /* NavigationCameraFraming.swift */,
+				D4E5F60718293A4B5C6D7E02 /* POIIconResolver.swift */,
 				1A25CABE7D3408744FFED294 /* KeychainStore.swift */,
 				0F4FF32286FD783ADE0ED6CB /* RequestGeneration.swift */,
 			);
@@ -253,6 +258,7 @@
 				7C1A2B3D4E5F60718293A4B1 /* NavigationControlsTests.swift */,
 				A1B2C3D4E5F60718293A4B04 /* NavigationCameraFramingTests.swift */,
 				C1A71E10B2C34D5E6F70810D /* NavigationLiveActivityTests.swift */,
+				D4E5F60718293A4B5C6D7E04 /* POIIconResolverTests.swift */,
 				ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */,
 			);
 			path = MapsTests;
@@ -434,6 +440,7 @@
 				7C1A2B3D4E5F60718293A4B2 /* NavigationControlsTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B03 /* NavigationCameraFramingTests.swift in Sources */,
 				C1A71E10B2C34D5E6F70810C /* NavigationLiveActivityTests.swift in Sources */,
+				D4E5F60718293A4B5C6D7E03 /* POIIconResolverTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -451,6 +458,7 @@
 				63EB096F09365CD6ACC83BBC /* DirectionsPanelView.swift in Sources */,
 				4D3DB3FC441672C32F85EFC7 /* Formatters.swift in Sources */,
 				A1B2C3D4E5F60718293A4B01 /* NavigationCameraFraming.swift in Sources */,
+				D4E5F60718293A4B5C6D7E01 /* POIIconResolver.swift in Sources */,
 				7C1ABB6A01B7DDB037613C7E /* FrequentPlacesView.swift in Sources */,
 				8DBA6F841F0AE3CAEAA97BDE /* KeychainStore.swift in Sources */,
 				8521209457A4A440D2C1D402 /* LibraryStore.swift in Sources */,

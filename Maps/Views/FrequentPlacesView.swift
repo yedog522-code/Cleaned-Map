@@ -77,7 +77,7 @@ struct FrequentPlacesSection: View {
             frequentCard(
                 title: item.title,
                 subtitle: item.place.name,
-                symbol: item.symbolName,
+                symbol: POIIconResolver.style(for: item.place).symbolName,
                 filled: true
             )
         }

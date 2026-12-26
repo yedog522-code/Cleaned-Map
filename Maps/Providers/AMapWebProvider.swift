@@ -43,7 +43,9 @@ final class AMapWebProvider: MapDataProvider {
                 title: name,
                 subtitle: subtitle,
                 point: point,
-                poiId: poiId
+                poiId: poiId,
+                category: AMapJSON.string(tip["type"]),
+                categoryCode: AMapJSON.string(tip["typecode"])
             )
         }
     }
@@ -125,6 +127,7 @@ final class AMapWebProvider: MapDataProvider {
             id: String(format: "amap-geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
             category: AMapJSON.string(nearest?["type"]) ?? "地点",
+            categoryCode: AMapJSON.string(nearest?["typecode"]),
             address: formatted,
             point: GeoPoint(coordinate),
             phone: AMapJSON.string(nearest?["tel"]),

@@ -233,6 +233,8 @@ struct SearchSuggestion: Identifiable, Hashable {
     var subtitle: String
     var point: GeoPoint?
     var poiId: String?
+    var category: String? = nil
+    var categoryCode: String? = nil
     var completion: MKLocalSearchCompletion? = nil
 }
 
@@ -240,6 +242,7 @@ struct Place: Identifiable, Hashable, Codable {
     var id: String
     var name: String
     var category: String?
+    var categoryCode: String? = nil
     var address: String?
     var point: GeoPoint
     var phone: String?
@@ -263,6 +266,7 @@ struct Place: Identifiable, Hashable, Codable {
             id: String(format: "pin-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
             category: "地点",
+            categoryCode: nil,
             address: nil,
             point: GeoPoint(coordinate),
             phone: nil,
