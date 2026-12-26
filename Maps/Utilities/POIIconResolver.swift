@@ -156,11 +156,18 @@ enum POIIconResolver {
 
     /// Picks a search result for a suggestion only when the normalized name matches.
     /// A differently named first result must not contribute its category.
+    /// When `bestCategoryMatch` rejects a same-name result for ambiguity or distance,
+    /// the fallback may still return that place, but its category is stripped so it
+    /// cannot bypass the consistency and 150 m checks. A later
+    /// `carryingSuggestionCategory` call can restore the suggestion's own category.
     static func matchingResolvedPlace(for suggestion: SearchSuggestion, in results: [Place]) -> Place? {
         if let match = bestCategoryMatch(forName: suggestion.title, near: suggestion.point, in: results) {
             return match
         }
-        return results.first { namesMatch($0.name, suggestion.title) }
+        guard let fallback = results.first(where: { namesMatch($0.name, suggestion.title) }) else {
+            return nil
+        }
+        return placeWithoutBorrowedCategory(fallback)
     }
 
     static func placeWithoutBorrowedCategory(_ place: Place) -> Place {

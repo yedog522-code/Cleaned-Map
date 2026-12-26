@@ -200,4 +200,75 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertNil(POIIconResolver.matchingResolvedPlace(for: suggestion, in: [cafe]))
         XCTAssertNil(POIIconResolver.placeWithoutBorrowedCategory(cafe).categoryCode)
     }
+
+    func testMatchingResolvedPlaceStripsCategoryWhenSameNameResultsAreAmbiguous() {
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "西湖",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        var park = Place.fromCoordinate(.init(latitude: 30.2420, longitude: 120.1480), name: "西湖")
+        park.category = "公园"
+        park.categoryCode = "MKPOICategoryPark"
+        var museum = Place.fromCoordinate(.init(latitude: 30.2421, longitude: 120.1481), name: "西湖")
+        museum.category = "博物馆"
+        museum.categoryCode = "MKPOICategoryMuseum"
+
+        XCTAssertNil(POIIconResolver.bestCategoryMatch(forName: "西湖", near: nil, in: [park, museum]))
+        let matched = POIIconResolver.matchingResolvedPlace(for: suggestion, in: [park, museum])
+        XCTAssertEqual(matched?.name, "西湖")
+        XCTAssertNil(matched?.category)
+        XCTAssertNil(matched?.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: matched!).kind, "place")
+    }
+
+    func testMatchingResolvedPlaceStripsCategoryWhenNearestSameNameResultIsFartherThan150m() {
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-1",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: GeoPoint(.init(latitude: 30.2741, longitude: 120.1551)),
+            poiId: nil
+        )
+        var farHotel = Place.fromCoordinate(.init(latitude: 31.2304, longitude: 121.4737), name: "柏悦酒店")
+        farHotel.category = "酒店"
+        farHotel.categoryCode = "MKPOICategoryHotel"
+
+        XCTAssertNil(
+            POIIconResolver.bestCategoryMatch(
+                forName: "柏悦酒店",
+                near: suggestion.point,
+                in: [farHotel]
+            )
+        )
+        let matched = POIIconResolver.matchingResolvedPlace(for: suggestion, in: [farHotel])
+        XCTAssertEqual(matched?.name, "柏悦酒店")
+        XCTAssertNil(matched?.category)
+        XCTAssertNil(matched?.categoryCode)
+    }
+
+    func testMatchingResolvedPlaceKeepsSuggestionCategoryAfterAmbiguousFallback() throws {
+        var suggestion = SearchSuggestion(
+            id: "mk-complete-2",
+            title: "西湖",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        suggestion.category = "公园"
+        suggestion.categoryCode = "MKPOICategoryPark"
+        var park = Place.fromCoordinate(.init(latitude: 30.2420, longitude: 120.1480), name: "西湖")
+        park.categoryCode = "MKPOICategoryPark"
+        var museum = Place.fromCoordinate(.init(latitude: 30.2421, longitude: 120.1481), name: "西湖")
+        museum.categoryCode = "MKPOICategoryMuseum"
+
+        let matched = try XCTUnwrap(POIIconResolver.matchingResolvedPlace(for: suggestion, in: [park, museum]))
+        XCTAssertNil(matched.categoryCode)
+        let resolved = POIIconResolver.carryingSuggestionCategory(matched, from: suggestion)
+        XCTAssertEqual(resolved.categoryCode, "MKPOICategoryPark")
+        XCTAssertEqual(resolved.category, "公园")
+        XCTAssertEqual(POIIconResolver.style(for: resolved).kind, "park")
+    }
 }

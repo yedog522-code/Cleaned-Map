@@ -64,7 +64,7 @@ final class AMapWebProvider: MapDataProvider {
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
         if let poiId = suggestion.poiId, !poiId.isEmpty, poiId != "[]" {
             if let detail = try? await placeDetail(id: poiId) {
-                return detail
+                return POIIconResolver.carryingSuggestionCategory(detail, from: suggestion)
             }
             try Task.checkCancellation()
         }
