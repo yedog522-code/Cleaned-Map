@@ -153,6 +153,7 @@ final class MapSession {
 
     func onAppear() {
         locationService.requestIfNeeded()
+        NavigationLiveActivityManager.shared.endStaleActivities()
         if !didApplyInitialLocation { applyPitch() }
     }
 
@@ -361,6 +362,7 @@ final class MapSession {
         navigationProgress = nil
         showNavigationRouteDetails = false
         navigationPerspective = .threeD
+        NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
         pendingRecenter = false
     }
@@ -704,6 +706,7 @@ final class MapSession {
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)
         }
+        startNavigationLiveActivity()
     }
 
     func endNavigation() {
@@ -714,6 +717,7 @@ final class MapSession {
         navigationPerspective = .threeD
         showNavigationRouteDetails = false
         navigationProgress = nil
+        NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
         if let route = selectedRoute {
             fit(route: route)
@@ -984,5 +988,41 @@ final class MapSession {
         if navigationStepIndex != progress.stepIndex {
             navigationStepIndex = progress.stepIndex
         }
+        updateNavigationLiveActivity()
+    }
+
+    private func startNavigationLiveActivity() {
+        NavigationLiveActivityManager.shared.start(
+            destinationName: selectedPlace?.name ?? "目的地",
+            transportModeTitle: transportMode.title,
+            state: currentLiveActivityState()
+        )
+    }
+
+    private func updateNavigationLiveActivity() {
+        guard panel == .navigation else { return }
+        NavigationLiveActivityManager.shared.update(
+            destinationName: selectedPlace?.name ?? "目的地",
+            transportModeTitle: transportMode.title,
+            state: currentLiveActivityState()
+        )
+    }
+
+    private func currentLiveActivityState() -> NavigationActivityAttributes.ContentState {
+        let arrived = navigationProgress?.hasArrived == true
+        return NavigationLiveActivityFormatting.contentState(
+            instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
+            symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
+            distanceToManeuverMeters: navigationProgress?.distanceToManeuverMeters
+                ?? currentNavigationStep?.distanceMeters
+                ?? 0,
+            remainingTimeSeconds: navigationProgress?.remainingDurationSeconds
+                ?? selectedRoute?.durationSeconds
+                ?? 0,
+            remainingDistanceMeters: navigationProgress?.remainingDistanceMeters
+                ?? selectedRoute?.distanceMeters
+                ?? 0,
+            hasArrived: arrived
+        )
     }
 }
