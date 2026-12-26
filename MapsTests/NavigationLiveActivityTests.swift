@@ -70,6 +70,65 @@ final class NavigationLiveActivityTests: XCTestCase {
         )
     }
 
+    func testETAMinuteFlipsRespectThrottleButArrivalIsImmediate() {
+        let now = Date()
+        let first = sampleState(instruction: "直行", distance: 30, remaining: 40, time: 10)
+        var next = first
+        next.etaText = "09:15"
+        next.etaText = next.etaText == first.etaText ? "09:16" : next.etaText
+        XCTAssertFalse(NavigationLiveActivityThrottle.shouldPublish(
+            previous: first, next: next, lastPublishedAt: now, now: now.addingTimeInterval(0.2)
+        ))
+        XCTAssertTrue(NavigationLiveActivityThrottle.shouldPublish(
+            previous: first, next: next, lastPublishedAt: now, now: now.addingTimeInterval(2)
+        ))
+        next.hasArrived = true
+        XCTAssertTrue(NavigationLiveActivityThrottle.shouldPublish(
+            previous: first, next: next, lastPublishedAt: now, now: now
+        ))
+    }
+
+    func testNewInstructionDuringStartReplacesPendingRequestAndEndDropsIt() {
+        let manager = NavigationLiveActivityManager()
+        let first = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+        let next = sampleState(instruction: "右转", distance: 40, remaining: 760, time: 170)
+        manager.start(destinationName: "目的地", transportModeTitle: "驾车", state: first)
+        manager.update(destinationName: "目的地", transportModeTitle: "驾车", state: next)
+        XCTAssertEqual(manager.pendingStartState, next)
+        manager.end()
+        XCTAssertNil(manager.pendingStartState)
+    }
+
+    func testSuspendedPublicationCoalescesPendingFixesAndHonorsCancellation() async throws {
+        for cancel in [false, true] {
+            let first = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+            var sent: [String] = []
+            var suspended: CheckedContinuation<Void, Never>?
+            var finished = false
+            let updates = NavigationActivityUpdates(initial: first) { state in
+                sent.append(state.maneuverInstruction)
+                if sent.count == 1 {
+                    await withCheckedContinuation { suspended = $0 }
+                    finished = true
+                }
+            }
+            updates.submit(sampleState(instruction: "左转", distance: 80, remaining: 200, time: 60))
+            for _ in 0..<100 where suspended == nil { try await Task.sleep(for: .milliseconds(5)) }
+            let release = try XCTUnwrap(suspended)
+            updates.submit(sampleState(instruction: "右转", distance: 40, remaining: 160, time: 50))
+            updates.submit(sampleState(instruction: "直行", distance: 20, remaining: 120, time: 40))
+            await Task.yield()
+            XCTAssertEqual(sent, ["左转"])
+            if cancel { updates.cancel() }
+            release.resume()
+            for _ in 0..<100 where !finished || (!cancel && sent.count < 2) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertTrue(finished)
+            XCTAssertEqual(sent, cancel ? ["左转"] : ["左转", "直行"])
+        }
+    }
+
     func testFirstStateAlwaysPublishes() {
         let next = sampleState(instruction: "出发", distance: 10, remaining: 900, time: 240)
         XCTAssertTrue(

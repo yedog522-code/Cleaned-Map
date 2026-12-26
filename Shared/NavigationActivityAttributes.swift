@@ -44,11 +44,16 @@ enum NavigationLiveActivityFormatting {
         return "不到1分钟"
     }
 
-    static func etaClock(_ seconds: Double, now: Date = Date()) -> String {
+    private static let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_CN")
+        formatter.timeZone = .autoupdatingCurrent
         formatter.dateFormat = "HH:mm"
-        return formatter.string(from: now.addingTimeInterval(seconds))
+        return formatter
+    }()
+
+    static func etaClock(_ seconds: Double, now: Date = Date()) -> String {
+        clockFormatter.string(from: now.addingTimeInterval(seconds))
     }
 
     static func contentState(
@@ -88,10 +93,11 @@ enum NavigationLiveActivityThrottle {
         if previous.maneuverInstruction != next.maneuverInstruction { return true }
         if previous.maneuverSymbolName != next.maneuverSymbolName { return true }
         if previous.hasArrived != next.hasArrived { return true }
-        if previous.etaText != next.etaText { return true }
+        if next.hasArrived { return false }
 
         let elapsed = lastPublishedAt.map { now.timeIntervalSince($0) } ?? .greatestFiniteMagnitude
-        guard elapsed >= minimumInterval else { return false }
+        guard elapsed < 0 || elapsed >= minimumInterval else { return false }
+        if previous.etaText != next.etaText { return true }
 
         if abs(previous.distanceToManeuverMeters - next.distanceToManeuverMeters) >= maneuverDistanceDelta {
             return true

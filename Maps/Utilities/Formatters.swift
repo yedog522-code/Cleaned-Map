@@ -34,9 +34,6 @@ enum MapsFormatters {
     }
 
     static func clock(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        NavigationLiveActivityFormatting.etaClock(0, now: date)
     }
 }

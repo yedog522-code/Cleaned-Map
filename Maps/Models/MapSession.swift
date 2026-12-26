@@ -271,6 +271,7 @@ final class MapSession {
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
             updateNavigationProgress(coordinate: coordinate)
+            updateNavigationLiveActivity()
             if followMode != .none {
                 applyNavigationCamera()
             }
@@ -1301,7 +1302,6 @@ final class MapSession {
         if navigationStepIndex != progress.stepIndex {
             navigationStepIndex = progress.stepIndex
         }
-        updateNavigationLiveActivity()
     }
 
     private func startNavigationLiveActivity() {
