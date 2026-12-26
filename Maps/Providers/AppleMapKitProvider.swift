@@ -106,7 +106,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 }
                 failure = MapDataError.searchFailure(error)
                 if case .throttled = failure { break }
-                if (error as? URLError)?.code == .notConnectedToInternet { break }
+                if MapDataError.isOffline(error) { break }
             }
         }
         throw failure
@@ -308,6 +308,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if MapDataError.isOffline(error) { throw error }
             }
         }
         return try await requestRoutes(
@@ -349,6 +350,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if MapDataError.isOffline(error) { throw error }
             }
         }
         return try await requestETA(

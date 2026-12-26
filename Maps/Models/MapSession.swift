@@ -183,7 +183,8 @@ final class MapSession {
 
     func setAMapKey(_ key: String) {
         settings.setAMapKey(key)
-        if settings.dataSource == .amap || (panel == .directions && transportMode == .transit) {
+        if settings.dataSource == .amap ||
+            (panel == .directions && (transportMode == .transit || isPlanningRoute || routeError != nil)) {
             refreshProvider()
         }
         bannerMessage = settings.hasAMapKey ? "高德 Key 已保存到本机" : "已清除高德 Key"
@@ -752,12 +753,14 @@ final class MapSession {
             } catch {
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 let fallback = await self.fallbackToAMapIfNeeded(
+                    after: error,
                     origin: origin,
                     destination: destination,
                     mode: mode,
                     token: token
                 )
-                if fallback.succeeded { return }
+                guard !fallback.succeeded,
+                      self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 self.isPlanningRoute = false
                 self.showsTransitAssistActions = mode == .transit
                 self.routeError = Self.routeFailureMessage(
@@ -780,53 +783,42 @@ final class MapSession {
         hasAMapKey: Bool,
         amapFallbackError: Error? = nil
     ) -> String {
-        if mode == .transit && !hasAMapKey {
+        let failure = amapFallbackError ?? error
+        let usingAMap = amapFallbackError != nil || dataSource == .amap || (mode == .transit && hasAMapKey)
+        if case .missingAMapKey = failure as? MapDataError {
+            return MapDataError.missingAMapKey.localizedDescription
+        }
+        if case .amap(let message) = failure as? MapDataError { return message }
+        if MapDataError.isOffline(failure) {
+            return "当前网络不可用，请联网后重试。"
+        }
+        if (failure as NSError).domain == NSURLErrorDomain {
+            return "暂时无法规划路线，请检查网络后重试。"
+        }
+        if case .network(let message) = failure as? MapDataError { return message }
+        if mode == .transit && !usingAMap {
             return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
         }
-        if let amapFallbackError {
-            return amapFailureMessage(amapFallbackError)
-        }
-        if case .amap(let message) = error as? MapDataError {
-            return message
-        }
-        if case .missingAMapKey = error as? MapDataError {
-            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
-        }
-        if isNetworkFailure(error) {
-            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-        }
-        if mode != .transit,
-           dataSource == .appleMapKit,
-           CoordinateTransform.isInChina(origin),
-           isDirectionsUnavailable(error) {
-            if hasAMapKey {
-                return "暂时无法规划路线，请稍后重试或更换出行方式。"
+        if usingAMap {
+            if mode == .transit { return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。" }
+            if case .noResults = failure as? MapDataError {
+                return "高德未找到可用路线，请检查起终点或更换出行方式。"
             }
-            return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+            return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
         }
-        if mode == .transit {
-            return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
+        if let mapError = failure as? MKError, mapError.code == .loadingThrottled {
+            return "Apple 地图路线请求过于频繁，请稍后重试。"
+        }
+        if case .noResults = failure as? MapDataError {
+            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
+        }
+        if isDirectionsUnavailable(failure) {
+            if !hasAMapKey && CoordinateTransform.isInChina(origin) {
+                return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+            }
+            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
         }
         return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-    }
-
-    static func isNetworkFailure(_ error: Error) -> Bool {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-                return true
-            default:
-                break
-            }
-        }
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain {
-            return true
-        }
-        if case .network = error as? MapDataError {
-            return true
-        }
-        return false
     }
 
     static func isDirectionsUnavailable(_ error: Error) -> Bool {
@@ -841,22 +833,6 @@ final class MapSession {
             return true
         }
         return false
-    }
-
-    private static func amapFailureMessage(_ error: Error) -> String {
-        if case .amap(let message) = error as? MapDataError {
-            return message
-        }
-        if case .missingAMapKey = error as? MapDataError {
-            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
-        }
-        if isNetworkFailure(error) {
-            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-        }
-        if let description = (error as? LocalizedError)?.errorDescription, !description.isEmpty {
-            return description
-        }
-        return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
     }
 
     private func applyPlannedRoutes(
@@ -897,12 +873,14 @@ final class MapSession {
     }
 
     private func fallbackToAMapIfNeeded(
+        after failure: Error,
         origin: CLLocationCoordinate2D,
         destination: Place,
         mode: TransportMode,
         token: Int
     ) async -> (succeeded: Bool, error: Error?) {
-        guard !usesInjectedProvider,
+        guard !MapDataError.isOffline(failure),
+              !(failure is CancellationError),
               mode != .transit,
               settings.dataSource == .appleMapKit,
               settings.hasAMapKey,

@@ -390,7 +390,17 @@ enum MapDataError: LocalizedError {
     case throttled
     case searchUnavailable
 
+    /// MapKit can wrap a connectivity error in a provider error.
+    static func isOffline(_ error: Error) -> Bool {
+        let error = error as NSError
+        let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        return [error, underlying].compactMap { $0 }.contains {
+            $0.domain == NSURLErrorDomain && $0.code == NSURLErrorNotConnectedToInternet
+        }
+    }
+
     static func searchFailure(_ error: Error) -> MapDataError {
+        if isOffline(error) { return .network("当前网络不可用，请联网后重试。") }
         if let known = error as? MapDataError { return known }
         if let mapError = error as? MKError {
             switch mapError.code {

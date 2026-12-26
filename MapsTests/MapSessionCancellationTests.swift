@@ -13,6 +13,9 @@ final class MockMapProvider: MapDataProvider {
     var autocompleteError: Error?
     var searchError: Error?
     var routeError: Error?
+    var holdRoute = false
+    var pendingRoute: CheckedContinuation<[PlannedRoute], Error>?
+    private(set) var heldRouteReturned = false
     var holdResolve = false
     var pendingResolve: CheckedContinuation<Place, Never>?
     private(set) var centers: [GeoPoint] = []
@@ -76,6 +79,10 @@ final class MockMapProvider: MapDataProvider {
 
     func routes(from origin: CLLocationCoordinate2D, to destination: Place, mode: TransportMode) async throws -> [PlannedRoute] {
         routeModes.append(mode)
+        if holdRoute {
+            defer { heldRouteReturned = true }
+            return try await withCheckedThrowingContinuation { pendingRoute = $0 }
+        }
         if let routeError { throw routeError }
         if routeDelay > 0 {
             try await Task.sleep(nanoseconds: routeDelay)
@@ -657,6 +664,60 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { !session.isPlanningRoute && session.routes.count == 2 }
         XCTAssertEqual(session.selectedRouteIndex, 1)
         XCTAssertEqual(session.selectedRoute?.id, "route-b")
+    }
+
+    func testLateFallbackFailureCannotFinishANewerRouteOrReopenClosedDirections() async throws {
+        for close in [false, true] {
+            let apple = MockMapProvider()
+            let amap = MockMapProvider()
+            let session = makeSession(provider: apple, transit: amap)
+            session.setAMapKey("fixture")
+            apple.routeError = MapDataError.noResults
+            amap.holdRoute = true
+            session.startDirections(to: .fromCoordinate(hangzhou))
+            try await waitFor { amap.pendingRoute != nil }
+            let fallback = try XCTUnwrap(amap.pendingRoute)
+            if close {
+                session.collapseHome()
+            } else {
+                apple.routeError = nil
+                apple.holdRoute = true
+                session.transportMode = .walking
+                try await waitFor { apple.pendingRoute != nil }
+            }
+            fallback.resume(throwing: MapDataError.amap("过期错误"))
+            try await waitFor { amap.heldRouteReturned }
+            XCTAssertNil(session.routeError)
+            XCTAssertEqual(session.panel, close ? .home : .directions)
+            XCTAssertEqual(session.isPlanningRoute, !close)
+            apple.pendingRoute?.resume(returning: [])
+            session.collapseHome()
+        }
+    }
+
+    func testOfflineMapKitFailureSkipsFallbackAndKeepsNetworkMessage() async throws {
+        let apple = MockMapProvider()
+        let amap = MockMapProvider()
+        let session = makeSession(provider: apple, transit: amap)
+        session.setAMapKey("fixture")
+        apple.routeError = NSError(domain: MKErrorDomain, code: 5, userInfo: [
+            NSUnderlyingErrorKey: URLError(.notConnectedToInternet)
+        ])
+        session.startDirections(to: .fromCoordinate(hangzhou))
+        try await waitFor { !session.isPlanningRoute }
+        XCTAssertTrue(amap.routeModes.isEmpty)
+        XCTAssertTrue(session.routeError?.contains("网络") == true)
+    }
+
+    func testRouteErrorsReferToTheFailedServiceAndOperation() {
+        func message(_ error: Error, _ source: MapDataSource, _ mode: TransportMode) -> String {
+            MapSession.routeFailureMessage(error: error, origin: hangzhou, mode: mode,
+                                           dataSource: source, hasAMapKey: false)
+        }
+        XCTAssertTrue(message(URLError(.timedOut), .appleMapKit, .transit).contains("网络"))
+        XCTAssertTrue(message(MapDataError.missingAMapKey, .amap, .transit).contains("高德 Web 服务"))
+        XCTAssertTrue(message(MapDataError.noResults, .amap, .walking).contains("高德未找到可用路线"))
+        XCTAssertTrue(message(MapDataError.noResults, .appleMapKit, .driving).contains("Apple 地图未找到可用路线"))
     }
 
     func testChinaMapKitNetworkFailureDoesNotAskForAMapKey() {

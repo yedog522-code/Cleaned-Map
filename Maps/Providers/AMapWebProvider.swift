@@ -241,7 +241,8 @@ final class AMapWebProvider: MapDataProvider {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if Task.isCancelled { throw CancellationError() }
+                try Task.checkCancellation()
+                if MapDataError.isOffline(error) { throw error }
                 // Fall through to the v3 integrated transit API.
             }
         }
@@ -325,9 +326,11 @@ final class AMapWebProvider: MapDataProvider {
             throw MapDataError.network("无法构造高德请求")
         }
         try Task.checkCancellation()
-        let (data, response) = try await session.data(from: url)
+        let request = URLRequest(url: url, timeoutInterval: 15)
+        let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            if http.statusCode == 429 { throw MapDataError.amap("高德接口请求过于频繁，请稍后重试。") }
             throw MapDataError.network("高德服务暂时无法连接，请稍后重试。")
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
