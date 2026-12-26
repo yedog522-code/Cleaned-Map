@@ -77,7 +77,8 @@ final class MapSession {
     private var lastRouteOrigin: CLLocationCoordinate2D?
     private var lastRouteDestinationID: String?
     private var lastRouteMode: TransportMode?
-    private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
+    @ObservationIgnored private var headingCameraTask: Task<Void, Never>?
+    @ObservationIgnored private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -120,6 +121,7 @@ final class MapSession {
             usesInjectedProvider = false
         }
         self.locationService.onUpdate = { [weak self] in self?.handleLocationUpdate() }
+        self.locationService.onHeadingUpdate = { [weak self] in self?.scheduleHeadingCamera() }
         self.locationService.onFixFailure = { [weak self] in self?.handleFixFailure() }
     }
 
@@ -171,6 +173,7 @@ final class MapSession {
         guard backgrounded != locationService.isBackgrounded else { return }
         locationService.setBackgrounded(backgrounded)
         if backgrounded {
+            cancelHeadingCamera()
             categoryBackfillTask?.cancel()
             categoryBackfillTask = nil
             suggestionCategoryTask?.cancel()
@@ -354,19 +357,22 @@ final class MapSession {
     }
 
     func updateMapCamera(_ camera: MapCamera) {
-        navigationCamera = camera
         if panel == .navigation {
+            navigationCamera = camera
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
         }
         updateMapCameraHeading(camera.heading)
     }
 
     func updateMapCameraHeading(_ heading: CLLocationDirection) {
-        guard heading >= 0, abs(mapCameraHeading - heading) > 0.5 else { return }
+        guard heading.isFinite, heading >= 0 else { return }
+        let delta = NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: mapCameraHeading)
+        guard min(delta, 360 - delta) > 0.5 else { return }
         mapCameraHeading = heading
     }
 
     func userDidPanMap() {
+        cancelHeadingCamera()
         // MapKit already moved the camera. Never restore an earlier visible region here.
         mayFitResponse = false
         didApplyInitialLocation = true
@@ -1001,6 +1007,7 @@ final class MapSession {
         navigationStepIndex = 0
         navigationProgress = nil
         navigationCamera = nil
+        cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
     }
@@ -1113,10 +1120,28 @@ final class MapSession {
         )
     }
 
+    /// Only compass events are coalesced. GPS, recenter and mode changes apply immediately.
+    private func scheduleHeadingCamera() {
+        guard panel == .navigation, followMode == .heading, navigationMapOrientation == .compass,
+              headingCameraTask == nil else { return }
+        headingCameraTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.headingCameraTask = nil
+            self.applyNavigationCamera()
+        }
+    }
+
+    private func cancelHeadingCamera() {
+        headingCameraTask?.cancel()
+        headingCameraTask = nil
+    }
+
     /// Navigation camera. Heading-up follows compass, then GPS course.
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera() {
+        cancelHeadingCamera()
         guard panel == .navigation, followMode != .none, !locationService.isBackgrounded else { return }
         guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
@@ -1132,7 +1157,6 @@ final class MapSession {
         }
 
         let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)
-        navigationCameraDistance = distance
         let framed = NavigationCameraFraming.camera(
             userWGS84: coordinate,
             heading: heading,
@@ -1143,7 +1167,7 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
-        cameraPosition = .camera(framed)
+        if cameraPosition.camera != framed { cameraPosition = .camera(framed) }
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.

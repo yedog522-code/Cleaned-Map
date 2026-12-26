@@ -170,23 +170,21 @@ enum NavigationMapPerspective: String, Equatable, CaseIterable, Identifiable {
 enum NavigationHeadingArrow {
     /// Screen rotation for an arrow drawn in map space. Zero when heading is unknown.
     static func rotationDegrees(userHeading: CLLocationDirection?, mapHeading: CLLocationDirection) -> Double {
-        guard let userHeading, userHeading >= 0 else { return 0 }
-        var delta = userHeading - mapHeading
-        while delta < 0 { delta += 360 }
-        while delta >= 360 { delta -= 360 }
-        return delta
+        guard let userHeading, userHeading.isFinite, userHeading >= 0, mapHeading.isFinite else { return 0 }
+        let delta = (userHeading - mapHeading).truncatingRemainder(dividingBy: 360)
+        return delta < 0 ? delta + 360 : delta
     }
 
     static func headingDegrees(from heading: CLHeading?) -> CLLocationDirection? {
         guard let heading, heading.headingAccuracy >= 0 else { return nil }
         let value = heading.trueHeading >= 0 ? heading.trueHeading : heading.magneticHeading
-        return value >= 0 ? value : nil
+        return value.isFinite && value >= 0 ? value : nil
     }
 
     /// Compass heading when the device reports one; otherwise GPS course.
     static func preferredHeading(compass: CLLocationDirection?, course: CLLocationDirection?) -> CLLocationDirection? {
-        if let compass, compass >= 0 { return compass }
-        if let course, course >= 0 { return course }
+        if let compass, compass.isFinite, compass >= 0 { return compass }
+        if let course, course.isFinite, course >= 0 { return course }
         return nil
     }
 }

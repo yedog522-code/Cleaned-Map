@@ -22,6 +22,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
     @ObservationIgnored private(set) var location: CLLocation?
     @ObservationIgnored var onUpdate: (() -> Void)?
+    @ObservationIgnored var onHeadingUpdate: (() -> Void)?
     @ObservationIgnored var onFixFailure: (() -> Void)?
     private(set) var distanceLocation: CLLocation?
     private(set) var headingDegrees: CLLocationDirection?
@@ -157,11 +158,15 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let degrees = NavigationHeadingArrow.headingDegrees(from: newHeading)
-        Task { @MainActor in
-            guard isNavigating, !isBackgrounded, isAuthorized, headingDegrees != degrees else { return }
-            headingDegrees = degrees
-            onUpdate?()
-        }
+        Task { @MainActor [weak self] in self?.acceptHeading(degrees) }
+    }
+
+    func acceptHeading(_ degrees: CLLocationDirection?) {
+        guard isNavigating, !isBackgrounded, isAuthorized else { return }
+        let valid = degrees.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        guard headingDegrees != valid else { return }
+        headingDegrees = valid
+        onHeadingUpdate?()
     }
 
     /// Returns whether the fix is fresh and accurate enough to use.
@@ -182,7 +187,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             return
         }
         location = fix
-        courseDegrees = fix.course >= 0 ? fix.course : nil
+        courseDegrees = fix.course.isFinite && fix.course >= 0 ? fix.course : nil
 
         // Navigation uses every fix. Only distance labels subscribe to this coarser value.
         if let previous = distanceLocation {
