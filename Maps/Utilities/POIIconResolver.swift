@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 enum POIBadgeTint: String, Equatable {
@@ -173,7 +174,7 @@ enum POIIconResolver {
         if matches(text, schoolKeywords) { return school }
         if matches(text, hotelKeywords) { return hotel }
         if matches(text, supermarketKeywords) { return supermarket }
-        if matches(text, subwayKeywords) { return subway }
+        if matches(text, subwayKeywords) || matchesSubwayExit(text) { return subway }
         if matches(text, railwayKeywords) { return railway }
         if matches(text, airportKeywords) { return airport }
         if matches(text, busKeywords) { return bus }
@@ -189,7 +190,38 @@ enum POIIconResolver {
     }
 
     private static func matches(_ text: String, _ keywords: [String]) -> Bool {
-        keywords.contains { text.contains($0) }
+        keywords.contains { matchesKeyword(text, $0) }
+    }
+
+    /// English keywords use word boundaries so "tea" does not match "steak".
+    /// Chinese keywords stay substring matches because they are not space-delimited.
+    static func matchesKeyword(_ text: String, _ keyword: String) -> Bool {
+        let haystack = text.lowercased()
+        let needle = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !needle.isEmpty else { return false }
+        if needle.unicodeScalars.allSatisfy(\.isASCII) {
+            let pattern = "\\b\(NSRegularExpression.escapedPattern(for: needle))\\b"
+            return haystack.range(of: pattern, options: .regularExpression) != nil
+        }
+        return haystack.contains(needle)
+    }
+
+    /// Subway exits only: Exit C2, A口, 地铁…出口. Bare "exit" / "出口" is not enough.
+    static func matchesSubwayExit(_ text: String) -> Bool {
+        let haystack = text.lowercased()
+        if haystack.range(of: #"\bexit\s*[a-z]\d*\b"#, options: .regularExpression) != nil {
+            return true
+        }
+        if haystack.range(of: #"\bexit\s*\d+\b"#, options: .regularExpression) != nil {
+            return true
+        }
+        if text.range(of: #"[A-Za-z]\s*口"#, options: .regularExpression) != nil {
+            return true
+        }
+        if text.contains("号口") { return true }
+        let mentionsExit = haystack.contains("出口") || matchesKeyword(haystack, "exit")
+        let mentionsTransit = matches(haystack, ["地铁", "轨道交通", "subway", "metro"]) || text.contains("站")
+        return mentionsExit && mentionsTransit
     }
 
     private static let subway = POIIconStyle(symbolName: "tram.fill", tint: .cyan, kind: "subway")
@@ -212,7 +244,7 @@ enum POIIconResolver {
     private static let bank = POIIconStyle(symbolName: "banknote.fill", tint: .green, kind: "bank")
 
     private static let subwayKeywords = [
-        "地铁", "轨道交通",         "subway", "metro", "exit", "出口"
+        "地铁", "轨道交通", "subway", "metro"
     ]
     private static let railwayKeywords = ["火车站", "高铁站", "高铁", "railway", "train station", "hongqiao railway"]
     private static let airportKeywords = ["机场", "airport"]
@@ -220,7 +252,7 @@ enum POIIconResolver {
     private static let hospitalKeywords = ["医院", "诊所", "药店", "hospital", "clinic", "pharmacy"]
     private static let schoolKeywords = ["大学", "中学", "小学", "学校", "university", "school", "college"]
     private static let hotelKeywords = [
-        "酒店", "宾馆", "民宿", "旅馆", "hotel", " inn", "resort",
+        "酒店", "宾馆", "民宿", "旅馆", "hotel", "inn", "resort",
         "全季", "如家", "汉庭", "亚朵", "美居", "希尔顿", "万豪", "凯悦", "香格里拉", "洲际",
         "mercure", "hilton", "marriott", "hyatt", "ibis", "sheraton", "westin", "atour", "holiday inn"
     ]
@@ -238,6 +270,6 @@ enum POIIconResolver {
     private static let parkKeywords = ["公园", "景区", "park", "scenic"]
     private static let mallKeywords = ["商场", "购物中心", "购物", "mall", "shopping", "嘉里中心", "target", "walmart", "沃尔玛", "宜家", "ikea"]
     private static let buildingKeywords = [
-        "大厦", "写字楼", "商务中心", "building", "tower", "plaza", "skyline", "中心"
+        "大厦", "写字楼", "商务中心", "building", "tower", "plaza", "skyline"
     ]
 }

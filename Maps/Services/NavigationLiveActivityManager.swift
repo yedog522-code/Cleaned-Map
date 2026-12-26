@@ -4,6 +4,31 @@ import Foundation
 import ActivityKit
 #endif
 
+/// Policy helpers for Live Activity lifetime. Kept free of ActivityKit so unit tests can cover races.
+enum NavigationLiveActivityPolicy {
+    static let staleInterval: TimeInterval = 300
+
+    static func staleDate(from now: Date = Date()) -> Date {
+        now.addingTimeInterval(staleInterval)
+    }
+
+    static func shouldKeepRequestedActivity(
+        requestToken: UUID,
+        currentToken: UUID,
+        isRunning: Bool
+    ) -> Bool {
+        isRunning && requestToken == currentToken
+    }
+
+    static func shouldRestartFromUpdate(
+        isRunning: Bool,
+        hasActivity: Bool,
+        startInFlight: Bool
+    ) -> Bool {
+        isRunning && !hasActivity && !startInFlight
+    }
+}
+
 /// Starts, updates, and ends the navigation Live Activity.
 /// Safe when Live Activities are unsupported, disabled, or ActivityKit throws.
 @MainActor
@@ -12,7 +37,8 @@ final class NavigationLiveActivityManager {
 
     private var lastState: NavigationActivityAttributes.ContentState?
     private var lastPublishedAt: Date?
-    private var isRunning = false
+    private(set) var isRunning = false
+    private(set) var startInFlight = false
     private var operation = UUID()
 
     #if canImport(ActivityKit)
@@ -29,9 +55,13 @@ final class NavigationLiveActivityManager {
         lastState = state
         lastPublishedAt = Date()
         isRunning = true
+        startInFlight = true
 
         #if canImport(ActivityKit)
-        guard #available(iOS 16.2, *) else { return }
+        guard #available(iOS 16.2, *) else {
+            startInFlight = false
+            return
+        }
         Task { [weak self] in
             await self?.restart(
                 token: token,
@@ -39,7 +69,11 @@ final class NavigationLiveActivityManager {
                 transportModeTitle: transportModeTitle,
                 state: state
             )
+            guard let self, self.operation == token else { return }
+            self.startInFlight = false
         }
+        #else
+        startInFlight = false
         #endif
     }
 
@@ -62,11 +96,19 @@ final class NavigationLiveActivityManager {
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let content = ActivityContent(state: state, staleDate: now.addingTimeInterval(20))
+        let content = ActivityContent(
+            state: state,
+            staleDate: NavigationLiveActivityPolicy.staleDate(from: now)
+        )
         if let activity {
             Task { await activity.update(content) }
             return
         }
+        guard NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+            isRunning: isRunning,
+            hasActivity: activity != nil,
+            startInFlight: startInFlight
+        ) else { return }
         start(destinationName: destinationName, transportModeTitle: transportModeTitle, state: state)
         #endif
     }
@@ -74,6 +116,7 @@ final class NavigationLiveActivityManager {
     func end() {
         operation = UUID()
         isRunning = false
+        startInFlight = false
         lastState = nil
         lastPublishedAt = nil
         #if canImport(ActivityKit)
@@ -106,17 +149,35 @@ final class NavigationLiveActivityManager {
         state: NavigationActivityAttributes.ContentState
     ) async {
         await Self.endAll()
-        guard operation == token, isRunning else { return }
+        guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+            requestToken: token,
+            currentToken: operation,
+            isRunning: isRunning
+        ) else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let attributes = NavigationActivityAttributes(
             destinationName: destinationName,
             transportModeTitle: transportModeTitle
         )
-        let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(20))
+        let content = ActivityContent(
+            state: state,
+            staleDate: NavigationLiveActivityPolicy.staleDate()
+        )
         do {
-            activity = try Activity.request(attributes: attributes, content: content, pushType: nil)
+            let requested = try Activity.request(attributes: attributes, content: content, pushType: nil)
+            guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                requestToken: token,
+                currentToken: operation,
+                isRunning: isRunning
+            ) else {
+                await requested.end(nil, dismissalPolicy: .immediate)
+                return
+            }
+            activity = requested
         } catch {
-            activity = nil
+            if operation == token {
+                activity = nil
+            }
         }
     }
 

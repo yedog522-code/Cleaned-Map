@@ -1,6 +1,7 @@
 import XCTest
 @testable import Maps
 
+@MainActor
 final class NavigationLiveActivityTests: XCTestCase {
     func testCompactDistanceAndRemainingTimeFormatting() {
         XCTAssertEqual(NavigationLiveActivityFormatting.compactDistance(147), "147米")
@@ -78,6 +79,84 @@ final class NavigationLiveActivityTests: XCTestCase {
                 lastPublishedAt: nil
             )
         )
+    }
+
+    func testStaleDateUsesFiveMinuteWindow() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        XCTAssertEqual(NavigationLiveActivityPolicy.staleInterval, 300)
+        XCTAssertEqual(
+            NavigationLiveActivityPolicy.staleDate(from: now).timeIntervalSince(now),
+            300,
+            accuracy: 0.001
+        )
+    }
+
+    func testRaceGuardDropsActivityWhenNavigationEndedOrTokenChanged() {
+        let token = UUID()
+        XCTAssertTrue(
+            NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                requestToken: token,
+                currentToken: token,
+                isRunning: true
+            )
+        )
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                requestToken: token,
+                currentToken: token,
+                isRunning: false
+            )
+        )
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                requestToken: token,
+                currentToken: UUID(),
+                isRunning: true
+            )
+        )
+    }
+
+    func testUpdateDoesNotRestartWhenNavigationEndedOrStartIsInFlight() {
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+                isRunning: false,
+                hasActivity: false,
+                startInFlight: false
+            )
+        )
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+                isRunning: true,
+                hasActivity: false,
+                startInFlight: true
+            )
+        )
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+                isRunning: true,
+                hasActivity: true,
+                startInFlight: false
+            )
+        )
+        XCTAssertTrue(
+            NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+                isRunning: true,
+                hasActivity: false,
+                startInFlight: false
+            )
+        )
+    }
+
+    func testEndDuringStartLeavesManagerStopped() {
+        let manager = NavigationLiveActivityManager()
+        let state = sampleState(instruction: "出发", distance: 20, remaining: 800, time: 180)
+        manager.start(destinationName: "Target", transportModeTitle: "驾车", state: state)
+        XCTAssertTrue(manager.isRunning)
+        manager.end()
+        XCTAssertFalse(manager.isRunning)
+        XCTAssertFalse(manager.startInFlight)
+        manager.update(destinationName: "Target", transportModeTitle: "驾车", state: state)
+        XCTAssertFalse(manager.isRunning)
     }
 
     private func sampleState(

@@ -46,7 +46,10 @@ final class MapSession {
 
     var transportMode: TransportMode = .driving {
         didSet {
-            if transportMode != oldValue && panel == .directions { planRoutes() }
+            if transportMode != oldValue && panel == .directions {
+                selectedRouteIndex = 0
+                planRoutes()
+            }
         }
     }
     var routes: [PlannedRoute] = []
@@ -72,6 +75,9 @@ final class MapSession {
     private let amapTransitProvider: MapDataProvider
     private var routeAwaitingFix = false
     private var lastRouteOrigin: CLLocationCoordinate2D?
+    private var lastRouteDestinationID: String?
+    private var lastRouteMode: TransportMode?
+    private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -308,6 +314,9 @@ final class MapSession {
 
     func updateMapCamera(_ camera: MapCamera) {
         navigationCamera = camera
+        if panel == .navigation {
+            navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+        }
         updateMapCameraHeading(camera.heading)
     }
 
@@ -582,6 +591,9 @@ final class MapSession {
             selectedPlace = place
         }
         guard selectedPlace != nil else { return }
+        if selectedPlace?.id != lastRouteDestinationID {
+            selectedRouteIndex = 0
+        }
         cancelSearchWork()
         pendingRecenter = false
         followMode = .none
@@ -623,45 +635,142 @@ final class MapSession {
                 let planned = try await planner.routes(from: origin, to: destination, mode: mode)
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 guard !planned.isEmpty else { throw MapDataError.noResults }
-                self.applyPlannedRoutes(planned, usedAMapTransit: useAMapTransit || (mode == .transit && planner.source == .amap))
+                self.applyPlannedRoutes(
+                    planned,
+                    usedAMapTransit: useAMapTransit || (mode == .transit && planner.source == .amap),
+                    destinationID: destination.id,
+                    mode: mode
+                )
             } catch {
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
-                if await self.fallbackToAMapIfNeeded(
+                let fallback = await self.fallbackToAMapIfNeeded(
                     origin: origin,
                     destination: destination,
                     mode: mode,
                     token: token
-                ) {
-                    return
-                }
+                )
+                if fallback.succeeded { return }
                 self.isPlanningRoute = false
                 self.showsTransitAssistActions = mode == .transit
-                if mode == .transit && !self.settings.hasAMapKey {
-                    self.routeError = "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
-                } else if case .amap(let message) = error as? MapDataError {
-                    self.routeError = message
-                } else if case .missingAMapKey = error as? MapDataError {
-                    self.routeError = MapDataError.missingAMapKey.errorDescription
-                } else if mode != .transit, CoordinateTransform.isInChina(origin), self.settings.dataSource == .appleMapKit {
-                    self.routeError = "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
-                } else {
-                    self.routeError = mode == .transit
-                        ? "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
-                        : "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-                }
+                self.routeError = Self.routeFailureMessage(
+                    error: error,
+                    origin: origin,
+                    mode: mode,
+                    dataSource: self.settings.dataSource,
+                    hasAMapKey: self.settings.hasAMapKey,
+                    amapFallbackError: fallback.error
+                )
             }
         }
     }
 
-    private func applyPlannedRoutes(_ planned: [PlannedRoute], usedAMapTransit: Bool, sourceLabel: String? = nil) {
+    static func routeFailureMessage(
+        error: Error,
+        origin: CLLocationCoordinate2D,
+        mode: TransportMode,
+        dataSource: MapDataSource,
+        hasAMapKey: Bool,
+        amapFallbackError: Error? = nil
+    ) -> String {
+        if mode == .transit && !hasAMapKey {
+            return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
+        }
+        if let amapFallbackError {
+            return amapFailureMessage(amapFallbackError)
+        }
+        if case .amap(let message) = error as? MapDataError {
+            return message
+        }
+        if case .missingAMapKey = error as? MapDataError {
+            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
+        }
+        if isNetworkFailure(error) {
+            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+        }
+        if mode != .transit,
+           dataSource == .appleMapKit,
+           CoordinateTransform.isInChina(origin),
+           isDirectionsUnavailable(error) {
+            if hasAMapKey {
+                return "暂时无法规划路线，请稍后重试或更换出行方式。"
+            }
+            return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+        }
+        if mode == .transit {
+            return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
+        }
+        return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+    }
+
+    static func isNetworkFailure(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return true
+        }
+        if case .network = error as? MapDataError {
+            return true
+        }
+        return false
+    }
+
+    static func isDirectionsUnavailable(_ error: Error) -> Bool {
+        if let mapError = error as? MKError, mapError.code == .directionsNotFound {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == MKErrorDomain, nsError.code == MKError.Code.directionsNotFound.rawValue {
+            return true
+        }
+        if nsError.domain == "GEOErrorDomain", nsError.code == -7 {
+            return true
+        }
+        return false
+    }
+
+    private static func amapFailureMessage(_ error: Error) -> String {
+        if case .amap(let message) = error as? MapDataError {
+            return message
+        }
+        if case .missingAMapKey = error as? MapDataError {
+            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
+        }
+        if isNetworkFailure(error) {
+            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+        }
+        if let description = (error as? LocalizedError)?.errorDescription, !description.isEmpty {
+            return description
+        }
+        return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
+    }
+
+    private func applyPlannedRoutes(
+        _ planned: [PlannedRoute],
+        usedAMapTransit: Bool,
+        sourceLabel: String? = nil,
+        destinationID: String,
+        mode: TransportMode
+    ) {
         var routes = planned
         if usedAMapTransit {
             for index in routes.indices { routes[index].sourceLabel = "公交路线由高德提供" }
         } else if let sourceLabel {
             for index in routes.indices { routes[index].sourceLabel = sourceLabel }
         }
+        let sameTrip = lastRouteDestinationID == destinationID && lastRouteMode == mode
         self.routes = routes
-        selectedRouteIndex = 0
+        if !(sameTrip && routes.indices.contains(selectedRouteIndex)) {
+            selectedRouteIndex = 0
+        }
+        lastRouteDestinationID = destinationID
+        lastRouteMode = mode
         isPlanningRoute = false
         showsTransitAssistActions = routes.first?.isETAOnly == true
         transitAssistMessage = routes.first?.sourceLabel
@@ -675,7 +784,7 @@ final class MapSession {
         }
         if mayFitResponse {
             followMode = .none
-            fit(route: routes.first)
+            fit(route: selectedRoute ?? routes.first)
         }
     }
 
@@ -684,20 +793,26 @@ final class MapSession {
         destination: Place,
         mode: TransportMode,
         token: Int
-    ) async -> Bool {
+    ) async -> (succeeded: Bool, error: Error?) {
         guard !usesInjectedProvider,
               mode != .transit,
               settings.dataSource == .appleMapKit,
               settings.hasAMapKey,
-              CoordinateTransform.isInChina(origin) else { return false }
+              CoordinateTransform.isInChina(origin) else { return (false, nil) }
         do {
             let planned = try await amapTransitProvider.routes(from: origin, to: destination, mode: mode)
-            guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return true }
-            guard !planned.isEmpty else { return false }
-            applyPlannedRoutes(planned, usedAMapTransit: false, sourceLabel: "路线由高德提供")
-            return true
+            guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return (true, nil) }
+            guard !planned.isEmpty else { return (false, MapDataError.noResults) }
+            applyPlannedRoutes(
+                planned,
+                usedAMapTransit: false,
+                sourceLabel: "路线由高德提供",
+                destinationID: destination.id,
+                mode: mode
+            )
+            return (true, nil)
         } catch {
-            return false
+            return (false, error)
         }
     }
 
@@ -741,6 +856,7 @@ final class MapSession {
         navigationPerspective = .threeD
         showNavigationRouteDetails = false
         followMode = .heading
+        navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
         locationService.startHeadingUpdates()
         applyNavigationCamera()
@@ -829,7 +945,6 @@ final class MapSession {
         isPlanningRoute = false
         if clearResults {
             routes = []
-            selectedRouteIndex = 0
             routeError = nil
             transitAssistMessage = nil
             showsTransitAssistActions = false
@@ -839,6 +954,9 @@ final class MapSession {
     private func cancelAllWork() {
         cancelSearchWork()
         cancelRouteWork(clearResults: true)
+        selectedRouteIndex = 0
+        lastRouteDestinationID = nil
+        lastRouteMode = nil
         _ = assignmentGeneration.bump()
     }
 
@@ -887,10 +1005,12 @@ final class MapSession {
             ) ?? max(mapCameraHeading, 0)
         }
 
+        let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)
+        navigationCameraDistance = distance
         let framed = NavigationCameraFraming.camera(
             userWGS84: coordinate,
             heading: heading,
-            distance: NavigationCameraFraming.defaultDistance,
+            distance: distance,
             is3D: navigationPerspective.is3D,
             mapHeight: mapSize.height,
             topInset: mapTopInset,

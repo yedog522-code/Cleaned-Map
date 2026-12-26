@@ -13,8 +13,16 @@ enum NavigationCameraFraming {
     /// Keep the puck clear of the banner and the bottom bar.
     static let arrowClearance: CGFloat = 40
     static let defaultDistance: CLLocationDistance = 900
+    static let minimumDistance: CLLocationDistance = 250
+    static let maximumDistance: CLLocationDistance = 4_000
     static let twoDPitch: Double = 0
     static let threeDPitch: Double = 55
+
+    static func clampedDistance(_ distance: CLLocationDistance?) -> CLLocationDistance {
+        let value = distance ?? defaultDistance
+        guard value.isFinite, value > 0 else { return defaultDistance }
+        return min(max(value, minimumDistance), maximumDistance)
+    }
 
     static func pitch(is3D: Bool) -> Double {
         is3D ? threeDPitch : twoDPitch

@@ -64,13 +64,14 @@ private struct NavigationLiveActivityLockScreenView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(context.state.maneuverInstruction)
                     .font(.headline)
+                    .foregroundStyle(.white)
                     .lineLimit(2)
                 Text(NavigationLiveActivityFormatting.compactDistance(context.state.distanceToManeuverMeters))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.86))
                 Text("前往 \(context.attributes.destinationName)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.86))
                     .lineLimit(1)
             }
 
@@ -79,15 +80,17 @@ private struct NavigationLiveActivityLockScreenView: View {
             VStack(alignment: .trailing, spacing: 4) {
                 Text(NavigationLiveActivityFormatting.remainingTime(context.state.remainingTimeSeconds))
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
                 Text(NavigationLiveActivityFormatting.compactDistance(context.state.remainingDistanceMeters))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.86))
                 Text(context.state.etaText)
                     .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
             }
         }
         .padding(16)
-        .activityBackgroundTint(Color.black.opacity(0.72))
+        .activityBackgroundTint(Color.black.opacity(0.92))
         .activitySystemActionForegroundColor(.white)
     }
 }

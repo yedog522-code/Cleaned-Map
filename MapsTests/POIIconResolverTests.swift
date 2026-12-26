@@ -77,4 +77,15 @@ final class POIIconResolverTests: XCTestCase {
         )
         XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "subway")
     }
+
+    func testEnglishKeywordsUseWordBoundaries() {
+        XCTAssertNotEqual(POIIconResolver.style(name: "Steak House").kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(name: "Steak House").kind, "place")
+        XCTAssertNotEqual(POIIconResolver.style(name: "Bangkok Grill").kind, "bank")
+        XCTAssertEqual(POIIconResolver.style(name: "Bangkok Grill").kind, "place")
+        XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "subway")
+        XCTAssertEqual(POIIconResolver.style(name: "凤起路站A口").kind, "subway")
+        XCTAssertNotEqual(POIIconResolver.style(name: "Emergency Exit Lounge").kind, "subway")
+        XCTAssertNotEqual(POIIconResolver.style(name: "市民中心").kind, "building")
+    }
 }

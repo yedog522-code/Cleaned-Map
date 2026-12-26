@@ -102,6 +102,32 @@ final class NavigationCameraFramingTests: XCTestCase {
             orientation: .northUp
         )
         XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+
+        let userOnMap = CoordinateTransform.wgs84ToGcj02(hangzhou)
+        let expected = NavigationCameraFraming.cameraCenter(
+            user: userOnMap,
+            heading: 0,
+            distance: 900,
+            pitch: 0,
+            mapHeight: mapHeight,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            orientation: .northUp
+        )
+        XCTAssertEqual(camera.centerCoordinate.latitude, expected.latitude, accuracy: 0.0000001)
+        XCTAssertEqual(camera.centerCoordinate.longitude, expected.longitude, accuracy: 0.0000001)
+        let offset = NavigationCameraFraming.cameraOffsetMeters(
+            orientation: .northUp,
+            mapHeight: mapHeight,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            distance: 900,
+            pitch: 0
+        )
+        let landed = MapSession.coordinate(userOnMap, movedMeters: offset, bearingDegrees: 180)
+        XCTAssertEqual(camera.centerCoordinate.latitude, landed.latitude, accuracy: 0.0000001)
+        XCTAssertEqual(camera.centerCoordinate.longitude, landed.longitude, accuracy: 0.0000001)
+        XCTAssertGreaterThan(GeoPoint(camera.centerCoordinate).distance(to: GeoPoint(userOnMap)), 1)
     }
 
     func testThreeDPitchIncreasesOffsetComparedWithTwoD() {

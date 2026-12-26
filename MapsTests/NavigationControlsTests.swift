@@ -194,6 +194,39 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
     }
 
+    func testNavigationPreservesUserZoomDistance() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        let started = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(started.distance, NavigationCameraFraming.defaultDistance, accuracy: 0.1)
+
+        session.updateMapCamera(
+            MapCamera(
+                centerCoordinate: started.centerCoordinate,
+                distance: 1_600,
+                heading: started.heading,
+                pitch: started.pitch
+            )
+        )
+        session.locationService.accept(
+            CLLocation(
+                coordinate: hangzhou,
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                course: 20,
+                speed: 10,
+                timestamp: Date()
+            )
+        )
+        let updated = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(updated.distance, 1_600, accuracy: 0.1)
+
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        let recentered = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(recentered.distance, 1_600, accuracy: 0.1)
+    }
+
     func testReturnToCurrentLocationUsesHeadingAwareFraming() async throws {
         let session = try await navigatingSession(mode: .driving)
         session.locationService.accept(

@@ -532,6 +532,87 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(session.currentNavigationStep?.instruction, "到达目的地")
     }
 
+    func testReplanningSameTripPreservesSelectedRouteIndex() async throws {
+        let provider = MockMapProvider()
+        provider.routeHandler = { mode in
+            [
+                PlannedRoute(
+                    id: "route-a",
+                    name: "A",
+                    distanceMeters: 900,
+                    durationSeconds: 240,
+                    coordinates: [GeoPoint(self.hangzhou), GeoPoint(.init(latitude: 30.28, longitude: 120.16))],
+                    steps: [],
+                    mode: mode
+                ),
+                PlannedRoute(
+                    id: "route-b",
+                    name: "B",
+                    distanceMeters: 1_100,
+                    durationSeconds: 280,
+                    coordinates: [GeoPoint(self.hangzhou), GeoPoint(.init(latitude: 30.28, longitude: 120.16))],
+                    steps: [],
+                    mode: mode
+                )
+            ]
+        }
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.28, longitude: 120.16), name: "终点"))
+        try await waitFor { !session.isPlanningRoute && session.routes.count == 2 }
+        session.selectRoute(1)
+        XCTAssertEqual(session.selectedRouteIndex, 1)
+
+        session.locationService.accept(
+            CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 30.2755, longitude: 120.1551),
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                timestamp: Date()
+            )
+        )
+        try await waitFor { !session.isPlanningRoute && session.routes.count == 2 }
+        XCTAssertEqual(session.selectedRouteIndex, 1)
+        XCTAssertEqual(session.selectedRoute?.id, "route-b")
+    }
+
+    func testChinaMapKitNetworkFailureDoesNotAskForAMapKey() {
+        let hangzhou = CLLocationCoordinate2D(latitude: 30.2741, longitude: 120.1551)
+        let message = MapSession.routeFailureMessage(
+            error: URLError(.notConnectedToInternet),
+            origin: hangzhou,
+            mode: .driving,
+            dataSource: .appleMapKit,
+            hasAMapKey: false
+        )
+        XCTAssertTrue(message.contains("网络"))
+        XCTAssertFalse(message.contains("高德 Key"))
+    }
+
+    func testChinaDirectionsUnavailableAsksForAMapKeyOnlyWhenMissing() {
+        let hangzhou = CLLocationCoordinate2D(latitude: 30.2741, longitude: 120.1551)
+        let unavailable = NSError(domain: "GEOErrorDomain", code: -7)
+        let missingKey = MapSession.routeFailureMessage(
+            error: unavailable,
+            origin: hangzhou,
+            mode: .driving,
+            dataSource: .appleMapKit,
+            hasAMapKey: false
+        )
+        XCTAssertTrue(missingKey.contains("填写高德 Key"))
+
+        let configured = MapSession.routeFailureMessage(
+            error: unavailable,
+            origin: hangzhou,
+            mode: .driving,
+            dataSource: .appleMapKit,
+            hasAMapKey: true,
+            amapFallbackError: MapDataError.amap("高德路径规划失败")
+        )
+        XCTAssertEqual(configured, "高德路径规划失败")
+        XCTAssertFalse(configured.contains("填写高德 Key"))
+    }
+
     func testSheetFramingMovesLookAtSouthWhenSheetCoversBottom() {
         let session = makeSession(provider: MockMapProvider())
         session.mapSize = CGSize(width: 390, height: 844)

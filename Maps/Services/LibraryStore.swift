@@ -96,14 +96,10 @@ final class LibraryStore {
         persist()
     }
 
-    /// Keep structured category fields, and fill them from the name when older records lack them.
+    /// Keep genuine MapKit / AMap category fields. Guessed icon kinds stay out of `categoryCode`
+    /// so later icon improvements still apply to saved recents and favorites.
     static func placeByPersistingCategory(_ place: Place) -> Place {
-        var stored = place
-        let style = POIIconResolver.style(for: place)
-        if stored.categoryCode == nil || stored.categoryCode?.isEmpty == true {
-            stored.categoryCode = style.kind == "place" ? stored.categoryCode : style.kind
-        }
-        return stored
+        place
     }
 
     func addRecent(_ place: Place) {

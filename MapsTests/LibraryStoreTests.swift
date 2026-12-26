@@ -67,4 +67,19 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.isFavorite(place))
         XCTAssertEqual(reloaded.recents.first?.name, "外滩")
     }
+
+    func testPersistingCategoryDoesNotWriteGuessedIconKind() {
+        let guessed = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "星巴克咖啡")
+        XCTAssertNil(guessed.categoryCode)
+        let stored = LibraryStore.placeByPersistingCategory(guessed)
+        XCTAssertNil(stored.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: stored).kind, "cafe")
+
+        var structured = guessed
+        structured.category = "咖啡"
+        structured.categoryCode = "MKPOICategoryCafe"
+        let kept = LibraryStore.placeByPersistingCategory(structured)
+        XCTAssertEqual(kept.categoryCode, "MKPOICategoryCafe")
+        XCTAssertEqual(kept.category, "咖啡")
+    }
 }
