@@ -15,7 +15,8 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.followMode, .heading)
         XCTAssertEqual(session.navigationMapOrientation, .compass)
         let camera = try XCTUnwrap(session.cameraPosition.camera)
-        XCTAssertEqual(camera.pitch, NavigationCameraFraming.pitch(is3D: session.is3D), accuracy: 0.1)
+        XCTAssertEqual(session.navigationPerspective, .threeD)
+        XCTAssertEqual(camera.pitch, NavigationMapPerspective.threeD.pitch, accuracy: 0.1)
         try assertHeadingUpPuckIsBelowVisibleCenter(session)
     }
 
@@ -125,6 +126,72 @@ final class NavigationControlsTests: XCTestCase {
     func testNavigationMenuTitlesMatchRequestedChoices() {
         XCTAssertEqual(NavigationMapOrientation.northUp.title, "始终朝北")
         XCTAssertEqual(NavigationMapOrientation.compass.title, "始终和指南针方向相同")
+        XCTAssertEqual(NavigationMapPerspective.twoD.title, "2D")
+        XCTAssertEqual(NavigationMapPerspective.threeD.title, "3D")
+    }
+
+    func testNavigationPerspectiveSwitchesPitchImmediately() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        XCTAssertEqual(session.navigationPerspective, .threeD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 55, accuracy: 0.1)
+
+        session.setNavigationPerspective(.twoD)
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
+
+        session.setNavigationPerspective(.threeD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 55, accuracy: 0.1)
+    }
+
+    func testHeadingAndPerspectiveCombinationsKeepChosenCamera() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        let combinations: [(NavigationMapOrientation, NavigationMapPerspective)] = [
+            (.compass, .twoD),
+            (.compass, .threeD),
+            (.northUp, .twoD),
+            (.northUp, .threeD)
+        ]
+        for (orientation, perspective) in combinations {
+            session.setNavigationMapOrientation(orientation)
+            session.setNavigationPerspective(perspective)
+            let camera = try XCTUnwrap(session.cameraPosition.camera)
+            XCTAssertEqual(session.navigationMapOrientation, orientation)
+            XCTAssertEqual(session.navigationPerspective, perspective)
+            XCTAssertEqual(camera.pitch, perspective.pitch, accuracy: 0.1)
+            if orientation == .northUp {
+                XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+                try assertNorthUpPuckIsNearVisibleCenter(session)
+            } else {
+                try assertHeadingUpPuckIsBelowVisibleCenter(session)
+            }
+        }
+    }
+
+    func testRecenteringPreservesTwoDAndHeadingChoice() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        session.setNavigationPerspective(.twoD)
+        session.setNavigationMapOrientation(.northUp)
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(session.navigationMapOrientation, .northUp)
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(camera.pitch, 0, accuracy: 0.1)
+        XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+
+        session.locationService.accept(
+            CLLocation(
+                coordinate: hangzhou,
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                course: 45,
+                speed: 11,
+                timestamp: Date()
+            )
+        )
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
     }
 
     func testReturnToCurrentLocationUsesHeadingAwareFraming() async throws {

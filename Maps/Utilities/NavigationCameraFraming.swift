@@ -13,7 +13,7 @@ enum NavigationCameraFraming {
     static let arrowClearance: CGFloat = 40
     static let defaultDistance: CLLocationDistance = 900
     static let twoDPitch: Double = 0
-    static let threeDPitch: Double = 50
+    static let threeDPitch: Double = 55
 
     static func pitch(is3D: Bool) -> Double {
         is3D ? threeDPitch : twoDPitch

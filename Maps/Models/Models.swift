@@ -137,6 +137,36 @@ enum NavigationMapOrientation: Equatable {
     }
 }
 
+enum NavigationMapPerspective: String, Equatable, CaseIterable, Identifiable {
+    case twoD
+    case threeD
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .twoD: return "2D"
+        case .threeD: return "3D"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .twoD: return "平面地图"
+        case .threeD: return "倾斜导航视角"
+        }
+    }
+
+    var pitch: Double {
+        switch self {
+        case .twoD: return NavigationCameraFraming.twoDPitch
+        case .threeD: return NavigationCameraFraming.threeDPitch
+        }
+    }
+
+    var is3D: Bool { self == .threeD }
+}
+
 enum NavigationHeadingArrow {
     /// Screen rotation for an arrow drawn in map space. Zero when heading is unknown.
     static func rotationDegrees(userHeading: CLLocationDirection?, mapHeading: CLLocationDirection) -> Double {

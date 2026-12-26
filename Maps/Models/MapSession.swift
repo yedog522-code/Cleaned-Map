@@ -28,6 +28,8 @@ final class MapSession {
     var is3D = true
     var followMode: FollowMode = .none
     var navigationMapOrientation: NavigationMapOrientation = .compass
+    var navigationPerspective: NavigationMapPerspective = .threeD
+    var showNavigationRouteDetails = false
     var mapCameraHeading: CLLocationDirection = 0
     @ObservationIgnored private var navigationCamera: MapCamera?
     var panel: AppPanel = .home
@@ -292,6 +294,17 @@ final class MapSession {
         applyNavigationCamera()
     }
 
+    func setNavigationPerspective(_ perspective: NavigationMapPerspective) {
+        navigationPerspective = perspective
+        guard panel == .navigation else { return }
+        if followMode != .none {
+            applyNavigationCamera()
+        } else if var camera = cameraPosition.camera ?? navigationCamera {
+            camera.pitch = perspective.pitch
+            cameraPosition = .camera(camera)
+        }
+    }
+
     func updateMapCamera(_ camera: MapCamera) {
         navigationCamera = camera
         updateMapCameraHeading(camera.heading)
@@ -346,6 +359,8 @@ final class MapSession {
         pendingCustomFrequentTitle = ""
         navigationStepIndex = 0
         navigationProgress = nil
+        showNavigationRouteDetails = false
+        navigationPerspective = .threeD
         locationService.setNavigating(false)
         pendingRecenter = false
     }
@@ -680,6 +695,8 @@ final class MapSession {
         navigationStepIndex = 0
         navigationProgress = nil
         navigationMapOrientation = .compass
+        navigationPerspective = .threeD
+        showNavigationRouteDetails = false
         followMode = .heading
         locationService.setNavigating(true, walking: transportMode == .walking)
         locationService.startHeadingUpdates()
@@ -694,6 +711,8 @@ final class MapSession {
         detent = .medium
         followMode = .none
         navigationMapOrientation = .compass
+        navigationPerspective = .threeD
+        showNavigationRouteDetails = false
         navigationProgress = nil
         locationService.setNavigating(false)
         if let route = selectedRoute {
@@ -827,7 +846,7 @@ final class MapSession {
             userWGS84: coordinate,
             heading: heading,
             distance: NavigationCameraFraming.defaultDistance,
-            is3D: is3D,
+            is3D: navigationPerspective.is3D,
             mapHeight: mapSize.height,
             topInset: mapTopInset,
             bottomInset: mapBottomInset,
