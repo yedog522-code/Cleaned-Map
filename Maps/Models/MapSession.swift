@@ -30,7 +30,6 @@ final class MapSession {
     var navigationMapOrientation: NavigationMapOrientation = .compass
     var mapCameraHeading: CLLocationDirection = 0
     @ObservationIgnored private var navigationCamera: MapCamera?
-    @ObservationIgnored private var northResetGeneration = 0
     var panel: AppPanel = .home
     var detent: SheetDetent = .collapsed
 
@@ -218,7 +217,7 @@ final class MapSession {
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
             updateNavigationProgress(coordinate: coordinate)
-            if followMode == .heading {
+            if followMode != .none {
                 applyNavigationCamera()
             }
         }
@@ -231,6 +230,10 @@ final class MapSession {
         mapSize = size
         mapTopInset = topInset
         mapBottomInset = bottomInset
+        if panel == .navigation, followMode != .none {
+            applyNavigationCamera()
+            return
+        }
         // Safe area changes move the native tracking center without restarting follow.
         guard followMode == .none, !cameraPosition.positionedByUser else { return }
         if panel == .directions, let route = selectedRoute {
@@ -305,7 +308,6 @@ final class MapSession {
         didApplyInitialLocation = true
         pendingRecenter = false
         searchAwaitingFirstFix = false
-        northResetGeneration += 1
         if followMode != .none { followMode = .none }
     }
 
@@ -692,7 +694,6 @@ final class MapSession {
         detent = .medium
         followMode = .none
         navigationMapOrientation = .compass
-        northResetGeneration += 1
         navigationProgress = nil
         locationService.setNavigating(false)
         if let route = selectedRoute {
@@ -804,70 +805,35 @@ final class MapSession {
         )
     }
 
-    /// Navigation camera. Compass follow uses MapKit heading when the device has one.
-    /// Without a compass, GPS course turns the map. North-up has to set heading 0
-    /// explicitly because `.userLocation(followsHeading: false)` keeps the current rotation.
+    /// Navigation camera. Heading-up follows compass, then GPS course.
+    /// The puck is framed in the visible map: lower third when heading-up,
+    /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera() {
         guard panel == .navigation, followMode != .none else { return }
-        if navigationMapOrientation == .northUp {
-            applyNativeFollowCamera()
-            scheduleNorthHeadingReset()
-            return
-        }
-        northResetGeneration += 1
-        if locationService.headingDegrees == nil,
-           let course = locationService.courseDegrees,
-           course >= 0,
-           let coordinate = locationService.coordinate {
-            applyCourseHeadingCamera(course: course, coordinate: coordinate)
-            return
-        }
-        applyNativeFollowCamera()
-    }
-
-    private func applyCourseHeadingCamera(course: CLLocationDirection, coordinate: CLLocationCoordinate2D) {
+        guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
-        let center = CoordinateTransform.wgs84ToGcj02(coordinate)
-        let distance = navigationCamera?.distance ?? 900
-        let pitch = navigationCamera?.pitch ?? 0
-        cameraPosition = .camera(
-            MapCamera(
-                centerCoordinate: center,
-                distance: distance,
-                heading: course,
-                pitch: pitch
-            )
-        )
-    }
 
-    private func scheduleNorthHeadingReset() {
-        northResetGeneration += 1
-        let token = northResetGeneration
-        Task { @MainActor in
-            for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(80))
-                guard token == northResetGeneration else { return }
-                guard panel == .navigation, followMode == .follow, navigationMapOrientation == .northUp else { return }
-                guard let camera = navigationCamera else { continue }
-                let heading = camera.heading
-                if heading < 1 || heading > 359 {
-                    applyNativeFollowCamera()
-                    return
-                }
-                cameraPosition = .camera(
-                    MapCamera(
-                        centerCoordinate: camera.centerCoordinate,
-                        distance: camera.distance,
-                        heading: 0,
-                        pitch: camera.pitch
-                    )
-                )
-                try? await Task.sleep(for: .milliseconds(280))
-                guard token == northResetGeneration, followMode == .follow, navigationMapOrientation == .northUp else { return }
-                applyNativeFollowCamera()
-                return
-            }
+        let heading: CLLocationDirection
+        if navigationMapOrientation == .northUp {
+            heading = 0
+        } else {
+            heading = NavigationHeadingArrow.preferredHeading(
+                compass: locationService.headingDegrees,
+                course: locationService.courseDegrees
+            ) ?? max(mapCameraHeading, 0)
         }
+
+        let framed = NavigationCameraFraming.camera(
+            userWGS84: coordinate,
+            heading: heading,
+            distance: NavigationCameraFraming.defaultDistance,
+            is3D: is3D,
+            mapHeight: mapSize.height,
+            topInset: mapTopInset,
+            bottomInset: mapBottomInset,
+            orientation: navigationMapOrientation
+        )
+        cameraPosition = .camera(framed)
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.
@@ -912,11 +878,17 @@ final class MapSession {
     }
 
     func applyPitch() {
+        if panel == .navigation {
+            if followMode != .none {
+                applyNavigationCamera()
+            }
+            return
+        }
         if followMode != .none {
             applyNativeFollowCamera()
             return
         }
-        if panel == .directions || panel == .navigation, let route = selectedRoute {
+        if panel == .directions, let route = selectedRoute {
             fit(route: route)
             return
         }
