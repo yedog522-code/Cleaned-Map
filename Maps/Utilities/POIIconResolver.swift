@@ -57,16 +57,6 @@ enum POIIconResolver {
         style(categoryCode: suggestion.categoryCode)
     }
 
-    static func style(
-        name: String = "",
-        subtitle: String = "",
-        category: String? = nil,
-        categoryCode: String? = nil
-    ) -> POIIconStyle {
-        _ = (name, subtitle, category)
-        return style(categoryCode: categoryCode)
-    }
-
     static func style(categoryCode: String?) -> POIIconStyle {
         styleForCode(categoryCode) ?? defaultStyle
     }
@@ -110,14 +100,48 @@ enum POIIconResolver {
         }
     }
 
-    static func bestCategoryMatch(for place: Place, in results: [Place], maxDistance: CLLocationDistance = 1_500) -> Place? {
-        let coded = results.filter { isStructuredCategoryCode($0.categoryCode) }
-        let named = coded.filter { $0.name == place.name }
-        let pool = named.isEmpty ? coded : named
-        guard let match = pool.min(by: { $0.point.distance(to: place.point) < $1.point.distance(to: place.point) }) else {
-            return nil
+    static let categoryMatchMaxDistance: CLLocationDistance = 150
+
+    static func normalizedPlaceName(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+    }
+
+    /// Name match used only to confirm a provider result is the same saved place.
+    /// This is not used to guess a POI type from the name.
+    static func namesMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let a = normalizedPlaceName(lhs)
+        let b = normalizedPlaceName(rhs)
+        guard a.count >= 2, b.count >= 2 else { return false }
+        return a == b || a.contains(b) || b.contains(a)
+    }
+
+    static func bestCategoryMatch(
+        for place: Place,
+        in results: [Place],
+        maxDistance: CLLocationDistance = categoryMatchMaxDistance
+    ) -> Place? {
+        bestCategoryMatch(forName: place.name, near: place.point, in: results, maxDistance: maxDistance)
+    }
+
+    static func bestCategoryMatch(
+        forName name: String,
+        near point: GeoPoint?,
+        in results: [Place],
+        maxDistance: CLLocationDistance = categoryMatchMaxDistance
+    ) -> Place? {
+        let named = results.filter {
+            isStructuredCategoryCode($0.categoryCode) && namesMatch($0.name, name)
         }
-        return match.point.distance(to: place.point) <= maxDistance ? match : nil
+        guard !named.isEmpty else { return nil }
+        if let point {
+            guard let match = named.min(by: { $0.point.distance(to: point) < $1.point.distance(to: point) }) else {
+                return nil
+            }
+            return match.point.distance(to: point) <= maxDistance ? match : nil
+        }
+        return named.first { normalizedPlaceName($0.name) == normalizedPlaceName(name) } ?? named.first
     }
 
     private static func styleForCode(_ raw: String?) -> POIIconStyle? {

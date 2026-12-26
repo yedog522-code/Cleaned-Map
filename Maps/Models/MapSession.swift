@@ -87,6 +87,9 @@ final class MapSession {
     private var routeGeneration = RequestGeneration()
     private var reverseGeocodeGeneration = RequestGeneration()
     private var assignmentGeneration = RequestGeneration()
+    private var categoryBackfillGeneration = RequestGeneration()
+    @ObservationIgnored private var suggestionCategoryTask: Task<Void, Never>?
+    private var suggestionCategoryCache: [String: (category: String?, categoryCode: String)] = [:]
     private var didApplyInitialLocation = false
     private var searchAwaitingFirstFix = false
     private var pendingRecenter = false
@@ -185,6 +188,9 @@ final class MapSession {
     func setDataSource(_ source: MapDataSource) {
         settings.dataSource = source
         refreshProvider()
+        library.resetCategoryLookupSession()
+        suggestionCategoryCache.removeAll()
+        _ = categoryBackfillGeneration.bump()
         Task { await backfillLibraryCategories() }
         if source == .amap && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
@@ -400,7 +406,8 @@ final class MapSession {
             do {
                 let items = try await self.provider.autocomplete(query: trimmed, near: self.searchCenter)
                 guard self.canApplySearch(token, in: .search) else { return }
-                self.suggestions = items
+                self.suggestions = items.map { self.applyingCachedSuggestionCategory($0) }
+                self.resolveSuggestionCategories(token: token)
             } catch {
                 // Completion is optional. Keep the direct search action available.
                 guard self.canApplySearch(token, in: .search) else { return }
@@ -504,9 +511,61 @@ final class MapSession {
     }
 
     func backfillLibraryCategories() async {
+        let token = categoryBackfillGeneration.bump()
         let provider = self.provider
-        await library.backfillMissingCategories { place in
-            await provider.lookupStructuredCategory(for: place)
+        await library.backfillMissingCategories(
+            lookup: { place in
+                try await provider.lookupStructuredCategory(for: place)
+            },
+            delayNanoseconds: 350_000_000,
+            shouldApply: { [weak self] in
+                guard let self else { return false }
+                return self.categoryBackfillGeneration.isCurrent(token) && self.provider === provider
+            }
+        )
+    }
+
+    private func applyingCachedSuggestionCategory(_ suggestion: SearchSuggestion) -> SearchSuggestion {
+        guard !POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode),
+              let cached = suggestionCategoryCache[suggestionCategoryKey(suggestion)] else {
+            return suggestion
+        }
+        var resolved = suggestion
+        resolved.category = cached.category
+        resolved.categoryCode = cached.categoryCode
+        return resolved
+    }
+
+    private func suggestionCategoryKey(_ suggestion: SearchSuggestion) -> String {
+        "\(suggestion.title)|\(suggestion.subtitle)"
+    }
+
+    private func resolveSuggestionCategories(token: Int) {
+        suggestionCategoryTask?.cancel()
+        suggestionCategoryTask = Task { [weak self] in
+            guard let self else { return }
+            let provider = self.provider
+            for index in self.suggestions.indices {
+                guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
+                let suggestion = self.suggestions[index]
+                if POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode) { continue }
+                if index > 0 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
+                }
+                do {
+                    let resolved = try await provider.lookupSuggestionCategory(suggestion)
+                    guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
+                    guard POIIconResolver.isStructuredCategoryCode(resolved.categoryCode),
+                          let code = resolved.categoryCode else { continue }
+                    self.suggestionCategoryCache[self.suggestionCategoryKey(suggestion)] = (resolved.category, code)
+                    if self.suggestions.indices.contains(index), self.suggestions[index].id == suggestion.id {
+                        self.suggestions[index] = resolved
+                    }
+                } catch {
+                    continue
+                }
+            }
         }
     }
 
@@ -941,6 +1000,8 @@ final class MapSession {
     private func cancelSearchWork() {
         searchTask?.cancel()
         searchTask = nil
+        suggestionCategoryTask?.cancel()
+        suggestionCategoryTask = nil
         reverseGeocodeTask?.cancel()
         reverseGeocodeTask = nil
         pendingFrequentCurrentLocation = false

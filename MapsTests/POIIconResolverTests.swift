@@ -4,12 +4,14 @@ import XCTest
 
 final class POIIconResolverTests: XCTestCase {
     func testNilCategoryCodeReturnsDefaultPinRegardlessOfName() {
-        XCTAssertEqual(POIIconResolver.style(name: "柏悦酒店").symbolName, "mappin")
-        XCTAssertEqual(POIIconResolver.style(name: "柏悦酒店").kind, "place")
-        XCTAssertEqual(POIIconResolver.style(name: "凤起路地铁站", subtitle: "地铁1号线").kind, "place")
-        XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "place")
-        XCTAssertEqual(POIIconResolver.style(name: "星巴克咖啡").kind, "place")
+        XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "柏悦酒店")).symbolName, "mappin")
+        XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "柏悦酒店")).kind, "place")
+        XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.17), name: "凤起路地铁站")).kind, "place")
+        XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.17), name: "Fengqi Road(Exit C2)")).kind, "place")
+        XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "星巴克咖啡")).kind, "place")
         XCTAssertEqual(POIIconResolver.style(for: Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "全季酒店")).kind, "place")
+        let suggestion = SearchSuggestion(id: "mk-complete-0", title: "柏悦酒店", subtitle: "杭州", point: nil, poiId: nil)
+        XCTAssertEqual(POIIconResolver.style(for: suggestion).kind, "place")
     }
 
     func testMapKitHotelRestaurantCafeAndTransitCategories() {
@@ -100,8 +102,12 @@ final class POIIconResolverTests: XCTestCase {
     }
 
     func testLegacyInferredCodesAndUnknownValuesFallBackToPin() {
-        XCTAssertEqual(POIIconResolver.style(name: "星巴克咖啡", categoryCode: "cafe").kind, "place")
-        XCTAssertEqual(POIIconResolver.style(name: "龙翔桥", categoryCode: "150500").kind, "subway")
+        var guessed = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "星巴克咖啡")
+        guessed.categoryCode = "cafe"
+        XCTAssertEqual(POIIconResolver.style(for: guessed).kind, "place")
+        var metro = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.17), name: "龙翔桥")
+        metro.categoryCode = "150500"
+        XCTAssertEqual(POIIconResolver.style(for: metro).kind, "subway")
         XCTAssertTrue(POIIconResolver.isLegacyInferredCategoryCode("cafe"))
         XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("subway"))
         XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("MKPOICategoryHotel"))
@@ -119,5 +125,24 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertEqual(POIIconResolver.style(for: place).kind, "place")
         place.categoryCode = "150500"
         XCTAssertEqual(POIIconResolver.style(for: place).kind, "subway")
+    }
+
+    func testBestCategoryMatchRequiresNameAndNearbyDistance() {
+        let saved = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
+        var nearbyHotel = Place.fromCoordinate(.init(latitude: 30.2742, longitude: 120.1552), name: "柏悦酒店(西湖店)")
+        nearbyHotel.categoryCode = "MKPOICategoryHotel"
+        var nearbyCafe = Place.fromCoordinate(.init(latitude: 30.27415, longitude: 120.15515), name: "星巴克咖啡")
+        nearbyCafe.categoryCode = "MKPOICategoryCafe"
+        var farHotel = Place.fromCoordinate(.init(latitude: 30.2800, longitude: 120.1600), name: "柏悦酒店")
+        farHotel.categoryCode = "MKPOICategoryHotel"
+
+        XCTAssertEqual(
+            POIIconResolver.bestCategoryMatch(for: saved, in: [nearbyCafe, nearbyHotel])?.categoryCode,
+            "MKPOICategoryHotel"
+        )
+        XCTAssertNil(POIIconResolver.bestCategoryMatch(for: saved, in: [nearbyCafe]))
+        XCTAssertNil(POIIconResolver.bestCategoryMatch(for: saved, in: [farHotel]))
+        XCTAssertTrue(POIIconResolver.namesMatch("柏悦酒店", "柏悦酒店(西湖店)"))
+        XCTAssertFalse(POIIconResolver.namesMatch("柏悦酒店", "星巴克咖啡"))
     }
 }

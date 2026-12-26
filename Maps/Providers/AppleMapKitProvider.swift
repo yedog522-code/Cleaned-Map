@@ -150,21 +150,45 @@ final class AppleMapKitProvider: MapDataProvider {
         return first
     }
 
-    func lookupStructuredCategory(for place: Place) async -> Place? {
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
         let request = MKLocalSearch.Request()
         request.naturalLanguageQuery = place.name
         request.resultTypes = .pointOfInterest
         request.region = MKCoordinateRegion(
             center: place.coordinate,
-            latitudinalMeters: 1_200,
-            longitudinalMeters: 1_200
+            latitudinalMeters: 300,
+            longitudinalMeters: 300
         )
-        do {
-            let results = try await perform(.text(request))
-            return POIIconResolver.bestCategoryMatch(for: place, in: results)
-        } catch {
-            return nil
+        let results = try await perform(.text(request))
+        return POIIconResolver.bestCategoryMatch(for: place, in: results)
+    }
+
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
+        if POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode) {
+            return suggestion
         }
+        guard let completion = suggestion.completion else { return suggestion }
+        let results = try await searchPlaces(
+            query: suggestion.title,
+            category: nil,
+            near: suggestion.point?.coordinate,
+            region: nil,
+            completion: completion
+        )
+        guard let match = POIIconResolver.bestCategoryMatch(
+            forName: suggestion.title,
+            near: suggestion.point,
+            in: results
+        ) else {
+            return suggestion
+        }
+        var resolved = suggestion
+        resolved.category = match.category
+        resolved.categoryCode = match.categoryCode
+        if resolved.point == nil {
+            resolved.point = match.point
+        }
+        return resolved
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {

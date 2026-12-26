@@ -13,13 +13,20 @@ protocol MapDataProvider: AnyObject {
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place
     func routes(from origin: CLLocationCoordinate2D, to destination: Place, mode: TransportMode) async throws -> [PlannedRoute]
     /// Looks up the provider's real POI category for a saved place that has no `categoryCode`.
-    func lookupStructuredCategory(for place: Place) async -> Place?
+    /// Throws when the request fails or is rate-limited so the caller can retry later.
+    func lookupStructuredCategory(for place: Place) async throws -> Place?
+    /// Resolves a search suggestion's provider category when the completion itself has none.
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion
 }
 
 extension MapDataProvider {
-    func lookupStructuredCategory(for place: Place) async -> Place? {
-        let results = (try? await search(query: place.name, near: place.coordinate, region: nil)) ?? []
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
+        let results = try await search(query: place.name, near: place.coordinate, region: nil)
         return POIIconResolver.bestCategoryMatch(for: place, in: results)
+    }
+
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
+        suggestion
     }
 }
 

@@ -20,6 +20,7 @@ final class MockMapProvider: MapDataProvider {
     var searchHandler: ((String) -> [Place])?
     var routeHandler: ((TransportMode) -> [PlannedRoute])?
     var reverseHandler: ((CLLocationCoordinate2D) -> Place)?
+    var suggestionCategoryHandler: ((SearchSuggestion) -> SearchSuggestion)?
     private(set) var autocompleteQueries: [String] = []
     private(set) var searchQueries: [String] = []
     private(set) var routeModes: [TransportMode] = []
@@ -56,9 +57,13 @@ final class MockMapProvider: MapDataProvider {
         return Place.fromCoordinate(coordinate ?? MapSession.fallbackCoordinate, name: suggestion.title)
     }
 
-    func lookupStructuredCategory(for place: Place) async -> Place? {
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
         _ = place
         return nil
+    }
+
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
+        suggestionCategoryHandler?(suggestion) ?? suggestion
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
@@ -271,6 +276,24 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { !session.isSearching }
         XCTAssertEqual(provider.searchQueries, ["公园", "公园"])
         XCTAssertEqual(session.searchResults.first?.name, "公园")
+    }
+
+    func testMapKitSuggestionUsesResolvedProviderCategoryRatherThanName() async throws {
+        let provider = MockMapProvider()
+        provider.autocompleteHandler = { _ in
+            [SearchSuggestion(id: "mk-complete-0", title: "柏悦酒店", subtitle: "杭州", point: nil, poiId: nil)]
+        }
+        provider.suggestionCategoryHandler = { suggestion in
+            var resolved = suggestion
+            resolved.category = "酒店"
+            resolved.categoryCode = "MKPOICategoryHotel"
+            return resolved
+        }
+        let session = makeSession(provider: provider)
+        session.updateSearchText("柏悦")
+        try await waitFor { session.suggestions.first?.categoryCode == "MKPOICategoryHotel" }
+        XCTAssertEqual(POIIconResolver.style(for: session.suggestions[0]).kind, "hotel")
+        XCTAssertEqual(session.suggestions[0].title, "柏悦酒店")
     }
 
     func testClearingSearchDropsStaleAutocomplete() async throws {

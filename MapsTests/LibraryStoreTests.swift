@@ -224,4 +224,74 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(reloaded.favorites.first?.categoryCode, "MKPOICategoryHotel")
         XCTAssertEqual(reloaded.recents.first(where: { $0.id == "park-hyatt" })?.categoryCode, "MKPOICategoryHotel")
     }
+
+    func testCategoryBackfillIgnoresNearbyDifferentPlace() async {
+        var saved = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
+        saved.id = "park-hyatt"
+        let store = LibraryStore(defaults: defaults)
+        store.toggleFavorite(saved)
+
+        await store.backfillMissingCategories { _ in
+            var nearby = Place.fromCoordinate(.init(latitude: 30.27415, longitude: 120.15515), name: "星巴克咖啡")
+            nearby.categoryCode = "MKPOICategoryCafe"
+            return nearby
+        }
+        XCTAssertNil(store.favorites.first?.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: store.favorites[0]).kind, "place")
+    }
+
+    func testCategoryBackfillRetriesFailedLookupsAndResetsOnDemand() async {
+        var saved = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
+        saved.id = "park-hyatt"
+        let store = LibraryStore(defaults: defaults)
+        store.toggleFavorite(saved)
+
+        var lookupCount = 0
+        await store.backfillMissingCategories { _ in
+            lookupCount += 1
+            throw MapDataError.throttled
+        }
+        XCTAssertEqual(lookupCount, 1)
+        XCTAssertNil(store.favorites.first?.categoryCode)
+
+        await store.backfillMissingCategories { place in
+            lookupCount += 1
+            var found = place
+            found.category = "酒店"
+            found.categoryCode = "MKPOICategoryHotel"
+            return found
+        }
+        XCTAssertEqual(lookupCount, 2)
+        XCTAssertEqual(store.favorites.first?.categoryCode, "MKPOICategoryHotel")
+
+        store.resetCategoryLookupSession()
+        store.favorites[0].categoryCode = nil
+        await store.backfillMissingCategories { place in
+            lookupCount += 1
+            var found = place
+            found.categoryCode = "MKPOICategoryHotel"
+            return found
+        }
+        XCTAssertEqual(lookupCount, 3)
+        XCTAssertEqual(store.favorites.first?.categoryCode, "MKPOICategoryHotel")
+    }
+
+    func testCategoryBackfillDoesNotApplyResultsAfterSourceInvalidation() async {
+        var saved = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
+        saved.id = "park-hyatt"
+        let store = LibraryStore(defaults: defaults)
+        store.toggleFavorite(saved)
+
+        var allowApply = true
+        await store.backfillMissingCategories(
+            lookup: { place in
+                allowApply = false
+                var found = place
+                found.categoryCode = "MKPOICategoryHotel"
+                return found
+            },
+            shouldApply: { allowApply }
+        )
+        XCTAssertNil(store.favorites.first?.categoryCode)
+    }
 }

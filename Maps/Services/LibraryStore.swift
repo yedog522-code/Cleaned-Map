@@ -147,12 +147,24 @@ final class LibraryStore {
         return !POIIconResolver.isStructuredCategoryCode(sanitized.categoryCode)
     }
 
+    func resetCategoryLookupSession() {
+        attemptedCategoryLookups.removeAll()
+        categoryLookupCache.removeAll()
+    }
+
     /// Fetch real MapKit / AMap categories for saved places that still lack `categoryCode`.
-    /// Each place ID is attempted at most once per session.
-    func backfillMissingCategories(lookup: (Place) async -> Place?) async {
+    /// Successful lookups and definitive misses are remembered for the session.
+    /// Failed or rate-limited lookups stay retryable.
+    func backfillMissingCategories(
+        lookup: (Place) async throws -> Place?,
+        delayNanoseconds: UInt64 = 0,
+        shouldApply: () -> Bool = { true }
+    ) async {
         let candidates = savedPlacesNeedingCategory()
         var didUpdate = false
+        var didLookup = false
         for place in candidates {
+            guard shouldApply() else { return }
             let key = categoryLookupKey(for: place)
             if let cached = categoryLookupCache[key] {
                 applyCategory(cached.category, code: cached.categoryCode, matching: place)
@@ -160,15 +172,29 @@ final class LibraryStore {
                 continue
             }
             guard !attemptedCategoryLookups.contains(key) else { continue }
+            if didLookup, delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+                guard shouldApply() else { return }
+            }
+            didLookup = true
+            let found: Place?
+            do {
+                found = try await lookup(place)
+            } catch {
+                continue
+            }
+            guard shouldApply() else { return }
             attemptedCategoryLookups.insert(key)
-            guard let found = await lookup(place),
+            guard let found,
+                  POIIconResolver.namesMatch(found.name, place.name),
+                  found.point.distance(to: place.point) <= POIIconResolver.categoryMatchMaxDistance,
                   let code = found.categoryCode,
                   POIIconResolver.isStructuredCategoryCode(code) else { continue }
             categoryLookupCache[key] = (found.category, code)
             applyCategory(found.category, code: code, matching: place)
             didUpdate = true
         }
-        if didUpdate {
+        if didUpdate, shouldApply() {
             persist()
             persistFrequent()
         }
