@@ -98,7 +98,7 @@ enum AMapRouteParser {
                     id: "amap-\(mode.rawValue)-\(index)-\(offset)",
                     instruction: instruction,
                     distanceMeters: distance,
-                    point: polyline.last ?? polyline.first,
+                    point: polyline.last,
                     symbolName: symbol(for: instruction, mode: mode)
                 )
             )

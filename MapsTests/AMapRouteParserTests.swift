@@ -147,6 +147,22 @@ final class AMapRouteParserTests: XCTestCase {
         XCTAssertEqual(routes[0].coordinates.count, 2)
     }
 
+    func testInvalidDistanceDurationAndStopCountDoNotTrap() throws {
+        let path: [String: Any] = [
+            "distance": "NaN", "duration": "1e100", "polyline": "120.15,30.25;120.16,30.26"
+        ]
+        let route = try XCTUnwrap(AMapRouteParser.pathRoute(path, index: 0, mode: .walking, fallbackName: "步行"))
+        XCTAssertEqual(route.distanceMeters, 0)
+        XCTAssertEqual(route.durationSeconds, 0)
+        let bus = ["name": "1路", "via_num": "infinity", "polyline": "120.15,30.25;120.16,30.26"]
+        let transit = try XCTUnwrap(AMapRouteParser.transitRoute(
+            ["segments": [["bus": ["buslines": [bus]]]]], index: 0,
+            origin: .init(latitude: 30.25, longitude: 120.15),
+            destination: .init(latitude: 30.26, longitude: 120.16)
+        ))
+        XCTAssertEqual(transit.steps.first?.instruction, "乘坐 1路")
+    }
+
     func testEmptyRouteObjectDoesNotThrow() {
         let json: [String: Any] = ["route": [] as [Any]]
         XCTAssertTrue(AMapRouteParser.pathRoutes(from: json, mode: .driving, fallbackPrefix: "驾车路线").isEmpty)

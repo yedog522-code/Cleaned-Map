@@ -18,6 +18,7 @@ struct NavigationActivityAttributes: ActivityAttributes {
 
 enum NavigationLiveActivityFormatting {
     static func compactDistance(_ meters: Double) -> String {
+        guard meters.isFinite, meters >= 0, meters < Double(Int.max) else { return "—" }
         if meters < 1000 {
             return "\(Int(meters.rounded()))米"
         }
@@ -29,7 +30,7 @@ enum NavigationLiveActivityFormatting {
     }
 
     static func remainingTime(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard let total = Int(exactly: seconds.rounded()), total >= 0 else { return "—" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         if hours > 0 && minutes > 0 {

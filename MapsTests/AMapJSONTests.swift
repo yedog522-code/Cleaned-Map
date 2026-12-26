@@ -36,6 +36,23 @@ final class AMapJSONTests: XCTestCase {
         XCTAssertNil(AMapJSON.parseLonLat("[]"))
     }
 
+    func testUnsafeMeasurementsAreRejectedBeforeIntegerConversion() {
+        let invalid: [Any] = ["NaN", "inf", "1e100", "-5", true, Double.infinity, Double(Int.max), ["-inf"]]
+        for item in invalid { XCTAssertNil(AMapJSON.double(item)) }
+        XCTAssertEqual(AMapJSON.double([" 12.5 "]), 12.5)
+        XCTAssertEqual(AMapJSON.double(0), 0)
+        XCTAssertEqual(AMapJSON.double(1), 1)
+    }
+
+    func testInvalidCoordinateDoesNotShiftFollowingPairs() {
+        let points = AMapJSON.parsePolyline("120.1,30.1,bad,30.2,120.3,30.3,120.4,,120.5,30.5,120.6")
+        XCTAssertEqual(points.map(\.longitude), [120.1, 120.3, 120.5])
+        XCTAssertEqual(points.map(\.latitude), [30.1, 30.3, 30.5])
+        XCTAssertNil(AMapJSON.parseLonLat("120,,30"))
+        XCTAssertNil(AMapJSON.parseLonLat("NaN,30"))
+        XCTAssertNil(AMapJSON.parseLonLat("120,100"))
+    }
+
     func testStatusAcceptsStringOrInt() {
         XCTAssertTrue(AMapJSON.statusOK(["status": "1"]))
         XCTAssertTrue(AMapJSON.statusOK(["status": 1]))

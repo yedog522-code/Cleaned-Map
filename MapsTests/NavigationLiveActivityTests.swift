@@ -13,6 +13,15 @@ final class NavigationLiveActivityTests: XCTestCase {
         XCTAssertEqual(NavigationLiveActivityFormatting.remainingTime(3660), "1小时1分钟")
     }
 
+    func testNonFiniteMeasurementsUseSafePlaceholdersInAppAndWidget() {
+        for value in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
+            XCTAssertEqual(MapsFormatters.distance(value), "—")
+            XCTAssertEqual(MapsFormatters.duration(value), "—")
+            XCTAssertEqual(NavigationLiveActivityFormatting.compactDistance(value), "—")
+            XCTAssertEqual(NavigationLiveActivityFormatting.remainingTime(value), "—")
+        }
+    }
+
     func testContentStateUsesArrivalCopy() {
         let state = NavigationLiveActivityFormatting.contentState(
             instruction: "右转进入凤起路",

@@ -451,7 +451,7 @@ final class AppleMapKitProvider: MapDataProvider {
         }
         let name = route.name.isEmpty ? "路线 \(index + 1)" : route.name
         return PlannedRoute(
-            id: "mk-route-\(index)-\(Int(route.distance))",
+            id: "mk-route-\(index)-\(Int(exactly: route.distance.rounded(.towardZero)) ?? 0)",
             name: name,
             distanceMeters: route.distance,
             durationSeconds: route.expectedTravelTime,
