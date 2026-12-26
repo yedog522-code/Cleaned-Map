@@ -19,13 +19,28 @@ final class LibraryStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        favorites = Self.load(key: favoritesKey, defaults: defaults)
-        recents = Self.load(key: recentsKey, defaults: defaults)
+        let loadedFavorites = Self.load(key: favoritesKey, defaults: defaults)
+        let loadedRecents = Self.load(key: recentsKey, defaults: defaults)
+        favorites = loadedFavorites.map(Self.sanitizingCategoryCode)
+        recents = loadedRecents.map(Self.sanitizingCategoryCode)
         let stored = Self.loadFrequent(defaults: defaults, key: frequentKey)
-        homePlace = stored.home
-        workPlace = stored.work
-        schoolPlace = stored.school
-        customFrequentPlaces = stored.custom
+        homePlace = stored.home.map(Self.sanitizingCategoryCode)
+        workPlace = stored.work.map(Self.sanitizingCategoryCode)
+        schoolPlace = stored.school.map(Self.sanitizingCategoryCode)
+        customFrequentPlaces = stored.custom.map { item in
+            var sanitized = item
+            sanitized.place = Self.sanitizingCategoryCode(item.place)
+            return sanitized
+        }
+        if favorites != loadedFavorites || recents != loadedRecents {
+            persist()
+        }
+        if homePlace != stored.home
+            || workPlace != stored.work
+            || schoolPlace != stored.school
+            || customFrequentPlaces != stored.custom {
+            persistFrequent()
+        }
     }
 
     func place(for slot: FrequentSlotKind) -> Place? {
@@ -37,10 +52,11 @@ final class LibraryStore {
     }
 
     func setPlace(_ place: Place, for slot: FrequentSlotKind) {
+        let stored = Self.sanitizingCategoryCode(place)
         switch slot {
-        case .home: homePlace = place
-        case .work: workPlace = place
-        case .school: schoolPlace = place
+        case .home: homePlace = stored
+        case .work: workPlace = stored
+        case .school: schoolPlace = stored
         }
         persistFrequent()
     }
@@ -56,11 +72,12 @@ final class LibraryStore {
 
     func addCustomFrequent(title: String, place: Place) {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stored = Self.sanitizingCategoryCode(place)
         let item = FrequentPlace(
             id: "custom-\(UUID().uuidString)",
-            title: trimmed.isEmpty ? place.name : trimmed,
+            title: trimmed.isEmpty ? stored.name : trimmed,
             symbolName: "star.fill",
-            place: place
+            place: stored
         )
         customFrequentPlaces.insert(item, at: 0)
         persistFrequent()
@@ -73,7 +90,7 @@ final class LibraryStore {
             if !trimmed.isEmpty { customFrequentPlaces[index].title = trimmed }
         }
         if let place {
-            customFrequentPlaces[index].place = place
+            customFrequentPlaces[index].place = Self.sanitizingCategoryCode(place)
         }
         persistFrequent()
     }
@@ -91,20 +108,24 @@ final class LibraryStore {
         if isFavorite(place) {
             favorites.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
         } else {
-            favorites.insert(Self.placeByPersistingCategory(place), at: 0)
+            favorites.insert(Self.sanitizingCategoryCode(place), at: 0)
         }
         persist()
     }
 
-    /// Keep genuine MapKit / AMap category fields. Guessed icon kinds stay out of `categoryCode`
-    /// so later icon improvements still apply to saved recents and favorites.
-    static func placeByPersistingCategory(_ place: Place) -> Place {
-        place
+    /// Drop inferred `POIKind` strings left in `categoryCode` by intermediate builds.
+    /// Genuine MapKit `MKPOICategory*` and AMap typecode / type values are preserved.
+    static func sanitizingCategoryCode(_ place: Place) -> Place {
+        var stored = place
+        if POIIconResolver.isLegacyInferredCategoryCode(stored.categoryCode) {
+            stored.categoryCode = nil
+        }
+        return stored
     }
 
     func addRecent(_ place: Place) {
         recents.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
-        recents.insert(Self.placeByPersistingCategory(place), at: 0)
+        recents.insert(Self.sanitizingCategoryCode(place), at: 0)
         if recents.count > maxRecents {
             recents = Array(recents.prefix(maxRecents))
         }
@@ -117,11 +138,21 @@ final class LibraryStore {
     }
 
     private func persist() {
+        favorites = favorites.map(Self.sanitizingCategoryCode)
+        recents = recents.map(Self.sanitizingCategoryCode)
         Self.save(favorites, key: favoritesKey, defaults: defaults)
         Self.save(recents, key: recentsKey, defaults: defaults)
     }
 
     private func persistFrequent() {
+        homePlace = homePlace.map(Self.sanitizingCategoryCode)
+        workPlace = workPlace.map(Self.sanitizingCategoryCode)
+        schoolPlace = schoolPlace.map(Self.sanitizingCategoryCode)
+        customFrequentPlaces = customFrequentPlaces.map { item in
+            var sanitized = item
+            sanitized.place = Self.sanitizingCategoryCode(item.place)
+            return sanitized
+        }
         let payload = FrequentPlacesPayload(
             home: homePlace,
             work: workPlace,

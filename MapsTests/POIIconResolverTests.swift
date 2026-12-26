@@ -88,4 +88,48 @@ final class POIIconResolverTests: XCTestCase {
         XCTAssertNotEqual(POIIconResolver.style(name: "Emergency Exit Lounge").kind, "subway")
         XCTAssertNotEqual(POIIconResolver.style(name: "市民中心").kind, "building")
     }
+
+    func testTrainGasAndBusStationExitsAreNotClassifiedAsSubway() {
+        XCTAssertNotEqual(POIIconResolver.style(name: "杭州东站出口").kind, "subway")
+        XCTAssertNotEqual(POIIconResolver.style(name: "加油站出口").kind, "subway")
+        XCTAssertEqual(POIIconResolver.style(name: "加油站出口").kind, "gas")
+        XCTAssertNotEqual(POIIconResolver.style(name: "汽车站出口").kind, "subway")
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("杭州东站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("加油站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("汽车站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("高铁站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("充电站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("客运站出口"))
+        XCTAssertFalse(POIIconResolver.matchesSubwayExit("公交站出口"))
+    }
+
+    func testSubwayExitsStillResolveAsSubway() {
+        XCTAssertEqual(POIIconResolver.style(name: "Fengqi Road(Exit C2)", subtitle: "Hangzhou").kind, "subway")
+        XCTAssertEqual(POIIconResolver.style(name: "凤起路地铁站A口").kind, "subway")
+        XCTAssertEqual(POIIconResolver.style(name: "凤起路站(C2口)").kind, "subway")
+        XCTAssertTrue(POIIconResolver.matchesSubwayExit("Fengqi Road(Exit C2)"))
+        XCTAssertTrue(POIIconResolver.matchesSubwayExit("凤起路地铁站A口"))
+        XCTAssertTrue(POIIconResolver.matchesSubwayExit("凤起路站(C2口)"))
+        XCTAssertTrue(POIIconResolver.matchesSubwayExit("凤起路站A口"))
+        XCTAssertEqual(POIIconResolver.style(name: "杭州东站地铁出口").kind, "subway")
+    }
+
+    func testLegacyInferredCategoryCodeIsIgnoredInFavorOfName() {
+        var place = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "星巴克咖啡")
+        place.categoryCode = "railway"
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "cafe")
+
+        place.categoryCode = "MKPOICategoryCafe"
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "cafe")
+
+        var metro = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.17), name: "龙翔桥")
+        metro.categoryCode = "150500"
+        XCTAssertEqual(POIIconResolver.style(for: metro).kind, "subway")
+
+        XCTAssertTrue(POIIconResolver.isLegacyInferredCategoryCode("cafe"))
+        XCTAssertFalse(POIIconResolver.isStructuredCategoryCode("subway"))
+        XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("MKPOICategoryHotel"))
+        XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("050500"))
+        XCTAssertTrue(POIIconResolver.isStructuredCategoryCode("餐饮服务;中餐厅;中餐厅"))
+    }
 }

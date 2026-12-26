@@ -82,11 +82,35 @@ enum POIIconResolver {
         return keywordStyle(haystack) ?? POIIconStyle(symbolName: "mappin", tint: .blue, kind: "place")
     }
 
+    /// Inferred `POIIconStyle.kind` values written by intermediate builds into `categoryCode`.
+    static let legacyInferredCategoryCodes: Set<String> = [
+        "subway", "railway", "bus", "airport", "restaurant", "cafe", "hotel",
+        "supermarket", "mall", "building", "hospital", "school", "park",
+        "museum", "parking", "gas", "charging", "bank", "place"
+    ]
+
+    /// Guessed icon kinds are not structured MapKit / AMap categories.
+    static func isLegacyInferredCategoryCode(_ raw: String?) -> Bool {
+        let code = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return legacyInferredCategoryCodes.contains(code)
+    }
+
+    /// Genuine structured codes: MapKit `MKPOICategory*`, AMap typecodes, or AMap `type` paths.
+    static func isStructuredCategoryCode(_ raw: String?) -> Bool {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isLegacyInferredCategoryCode(trimmed) else { return false }
+        let code = trimmed.lowercased()
+        if code.contains("mkpoicategory") { return true }
+        if code.contains(";") { return true }
+        return code.filter(\.isNumber).count >= 4
+    }
+
     private static func structuredStyle(category: String?, categoryCode: String?) -> POIIconStyle? {
         let code = (categoryCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if let mapped = styleForCode(code) { return mapped }
-        if let category, let mapped = styleForCode(category) { return mapped }
+        if isStructuredCategoryCode(code), let mapped = styleForCode(code) { return mapped }
         if let category {
+            let trimmed = category.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isStructuredCategoryCode(trimmed), let mapped = styleForCode(trimmed) { return mapped }
             return keywordStyle(category.lowercased())
         }
         return nil
@@ -94,29 +118,7 @@ enum POIIconResolver {
 
     private static func styleForCode(_ raw: String) -> POIIconStyle? {
         let code = raw.lowercased()
-        guard !code.isEmpty else { return nil }
-
-        switch code {
-        case "subway": return subway
-        case "railway": return railway
-        case "bus": return bus
-        case "airport": return airport
-        case "restaurant": return restaurant
-        case "cafe": return cafe
-        case "hotel": return hotel
-        case "supermarket": return supermarket
-        case "mall": return mall
-        case "building": return building
-        case "hospital": return hospital
-        case "school": return school
-        case "park": return park
-        case "museum": return museum
-        case "parking": return parking
-        case "gas": return gas
-        case "charging": return charging
-        case "bank": return bank
-        default: break
-        }
+        guard !code.isEmpty, isStructuredCategoryCode(code) else { return nil }
 
         if code.contains("mkpoicategory") {
             if code.contains("publictransport") { return subwayOrTransit(code) }
@@ -206,22 +208,39 @@ enum POIIconResolver {
         return haystack.contains(needle)
     }
 
-    /// Subway exits only: Exit C2, A口, 地铁…出口. Bare "exit" / "出口" is not enough.
+    /// Subway exits only: Exit C2, A口, C2口, 地铁…出口. Bare "exit" / "出口" is not enough.
+    /// Train, high-speed rail, gas, charging, and bus stations are never treated as subway exits.
     static func matchesSubwayExit(_ text: String) -> Bool {
         let haystack = text.lowercased()
+        if isNonSubwayStationExit(text) { return false }
         if haystack.range(of: #"\bexit\s*[a-z]\d*\b"#, options: .regularExpression) != nil {
             return true
         }
         if haystack.range(of: #"\bexit\s*\d+\b"#, options: .regularExpression) != nil {
             return true
         }
-        if text.range(of: #"[A-Za-z]\s*口"#, options: .regularExpression) != nil {
+        if text.range(of: #"[A-Za-z]\d*\s*口"#, options: .regularExpression) != nil {
             return true
         }
         if text.contains("号口") { return true }
         let mentionsExit = haystack.contains("出口") || matchesKeyword(haystack, "exit")
-        let mentionsTransit = matches(haystack, ["地铁", "轨道交通", "subway", "metro"]) || text.contains("站")
-        return mentionsExit && mentionsTransit
+        let mentionsSubway = matches(haystack, subwayExitContextKeywords)
+        return mentionsExit && mentionsSubway
+    }
+
+    /// Train / coach / fuel exits share "站" and "出口" with metro names, so exclude them
+    /// unless the name is explicitly a subway / metro station.
+    static func isNonSubwayStationExit(_ text: String) -> Bool {
+        if mentionsExplicitSubway(text) { return false }
+        if nonSubwayStationKeywords.contains(where: { text.contains($0) }) {
+            return true
+        }
+        return directionalRailStationSuffixes.contains { text.contains($0) }
+    }
+
+    private static func mentionsExplicitSubway(_ text: String) -> Bool {
+        let haystack = text.lowercased()
+        return matches(haystack, subwayExitContextKeywords)
     }
 
     private static let subway = POIIconStyle(symbolName: "tram.fill", tint: .cyan, kind: "subway")
@@ -245,6 +264,15 @@ enum POIIconResolver {
 
     private static let subwayKeywords = [
         "地铁", "轨道交通", "subway", "metro"
+    ]
+    private static let subwayExitContextKeywords = [
+        "地铁", "地铁站", "轨道交通", "轻轨", "subway", "metro"
+    ]
+    private static let nonSubwayStationKeywords = [
+        "火车站", "高铁站", "加油站", "充电站", "汽车站", "客运站", "公交站"
+    ]
+    private static let directionalRailStationSuffixes = [
+        "东站", "南站", "西站", "北站"
     ]
     private static let railwayKeywords = ["火车站", "高铁站", "高铁", "railway", "train station", "hongqiao railway"]
     private static let airportKeywords = ["机场", "airport"]
