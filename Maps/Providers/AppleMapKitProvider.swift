@@ -150,6 +150,23 @@ final class AppleMapKitProvider: MapDataProvider {
         return first
     }
 
+    func lookupStructuredCategory(for place: Place) async -> Place? {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = place.name
+        request.resultTypes = .pointOfInterest
+        request.region = MKCoordinateRegion(
+            center: place.coordinate,
+            latitudinalMeters: 1_200,
+            longitudinalMeters: 1_200
+        )
+        do {
+            let results = try await perform(.text(request))
+            return POIIconResolver.bestCategoryMatch(for: place, in: results)
+        } catch {
+            return nil
+        }
+    }
+
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
         guard CLLocationCoordinate2DIsValid(coordinate) else {
             throw MapDataError.locationUnavailable

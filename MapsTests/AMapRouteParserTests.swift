@@ -236,6 +236,49 @@ final class AMapRouteParserTests: XCTestCase {
         XCTAssertEqual(places[0].coordinate.latitude, wgs.latitude, accuracy: 0.000001)
         XCTAssertEqual(places[0].coordinate.longitude, wgs.longitude, accuracy: 0.000001)
     }
+
+    func testPOIParserFallsBackToTypeWhenTypecodeIsEmpty() {
+        let pois: [[String: Any]] = [
+            [
+                "id": "B0002",
+                "name": "柏悦酒店",
+                "location": "120.148000,30.242000",
+                "type": "住宿服务;宾馆酒店;五星级宾馆",
+                "typecode": [] as [Any]
+            ]
+        ]
+        let places = AMapRouteParser.places(from: pois)
+        XCTAssertEqual(places.first?.categoryCode, "住宿服务;宾馆酒店;五星级宾馆")
+        XCTAssertEqual(POIIconResolver.style(for: places[0]).kind, "hotel")
+    }
+
+    func testInputTipsPreserveTypecodeAndFallBackToType() {
+        let tips: [[String: Any]] = [
+            [
+                "id": "B0003",
+                "name": "凤起路地铁站",
+                "district": "杭州市",
+                "address": "凤起路",
+                "location": "120.160000,30.260000",
+                "type": "交通设施服务;地铁站;地铁站",
+                "typecode": "150500"
+            ],
+            [
+                "id": "B0004",
+                "name": "柏悦酒店",
+                "district": "杭州市",
+                "address": [] as [Any],
+                "type": "住宿服务;宾馆酒店;五星级宾馆",
+                "typecode": [] as [Any]
+            ]
+        ]
+        let suggestions = AMapRouteParser.suggestions(fromTips: tips)
+        XCTAssertEqual(suggestions.count, 2)
+        XCTAssertEqual(suggestions[0].categoryCode, "150500")
+        XCTAssertEqual(POIIconResolver.style(for: suggestions[0]).kind, "subway")
+        XCTAssertEqual(suggestions[1].categoryCode, "住宿服务;宾馆酒店;五星级宾馆")
+        XCTAssertEqual(POIIconResolver.style(for: suggestions[1]).kind, "hotel")
+    }
 }
 
 private final class TransitFixtureProtocol: URLProtocol {

@@ -116,6 +116,7 @@ final class MapSession {
             usesInjectedProvider = false
         }
         self.locationService.onUpdate = { [weak self] in self?.handleLocationUpdate() }
+        Task { await self.backfillLibraryCategories() }
     }
 
     var currentProvider: MapDataProvider { provider }
@@ -161,6 +162,7 @@ final class MapSession {
         locationService.requestIfNeeded()
         NavigationLiveActivityManager.shared.endStaleActivities()
         if !didApplyInitialLocation { applyPitch() }
+        Task { await backfillLibraryCategories() }
     }
 
     private func refreshProvider() {
@@ -183,6 +185,7 @@ final class MapSession {
     func setDataSource(_ source: MapDataSource) {
         settings.dataSource = source
         refreshProvider()
+        Task { await backfillLibraryCategories() }
         if source == .amap && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
         } else {
@@ -497,6 +500,14 @@ final class MapSession {
         panel = .place
         detent = .medium
         look(at: place.coordinate, distance: is3D ? 900 : 1200)
+        Task { await backfillLibraryCategories() }
+    }
+
+    func backfillLibraryCategories() async {
+        let provider = self.provider
+        await library.backfillMissingCategories { place in
+            await provider.lookupStructuredCategory(for: place)
+        }
     }
 
     func beginFrequentAssignment(_ target: FrequentAssignmentTarget) {
@@ -579,6 +590,12 @@ final class MapSession {
         panel = .home
         detent = .medium
         look(at: place.coordinate, distance: is3D ? 900 : 1200)
+        Task { await backfillLibraryCategories() }
+    }
+
+    func toggleFavorite(_ place: Place) {
+        library.toggleFavorite(place)
+        Task { await backfillLibraryCategories() }
     }
 
     func selectPlaceFromMapTap(_ coordinate: CLLocationCoordinate2D) {

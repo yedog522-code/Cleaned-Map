@@ -28,26 +28,7 @@ final class AMapWebProvider: MapDataProvider {
             items.append(URLQueryItem(name: "location", value: AMapJSON.lonLatString(gcj)))
         }
         let json = try await get(path: "/v3/assistant/inputtips", query: items)
-        let tips = AMapJSON.dictionaries(json["tips"])
-        return tips.enumerated().compactMap { index, tip in
-            guard let name = AMapJSON.string(tip["name"]) else { return nil }
-            let district = AMapJSON.string(tip["district"]) ?? ""
-            let address = AMapJSON.string(tip["address"]) ?? ""
-            let subtitle = [district, address].filter { !$0.isEmpty }.joined(separator: " · ")
-            let point = AMapJSON.parseLonLat(AMapJSON.string(tip["location"])).map {
-                GeoPoint(CoordinateTransform.gcj02ToWgs84($0))
-            }
-            let poiId = AMapJSON.string(tip["id"])
-            return SearchSuggestion(
-                id: poiId ?? "amap-tip-\(index)-\(name)",
-                title: name,
-                subtitle: subtitle,
-                point: point,
-                poiId: poiId,
-                category: AMapJSON.string(tip["type"]),
-                categoryCode: AMapJSON.string(tip["typecode"])
-            )
-        }
+        return AMapRouteParser.suggestions(fromTips: AMapJSON.dictionaries(json["tips"]))
     }
 
     func search(query: String, near coordinate: CLLocationCoordinate2D?, region: MKCoordinateRegion?) async throws -> [Place] {
@@ -96,6 +77,10 @@ final class AMapWebProvider: MapDataProvider {
                 place.address = suggestion.subtitle
             }
             place.poiId = suggestion.poiId
+            if place.categoryCode == nil {
+                place.category = suggestion.category ?? place.category
+                place.categoryCode = suggestion.categoryCode
+            }
             return place
         }
         let results = try await search(query: suggestion.title, near: coordinate, region: nil)
@@ -127,7 +112,10 @@ final class AMapWebProvider: MapDataProvider {
             id: String(format: "amap-geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
             category: AMapJSON.string(nearest?["type"]) ?? "地点",
-            categoryCode: AMapJSON.string(nearest?["typecode"]),
+            categoryCode: AMapRouteParser.structuredCategoryCode(
+                typecode: nearest?["typecode"],
+                type: nearest?["type"]
+            ),
             address: formatted,
             point: GeoPoint(coordinate),
             phone: AMapJSON.string(nearest?["tel"]),

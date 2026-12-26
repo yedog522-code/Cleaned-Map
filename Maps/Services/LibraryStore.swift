@@ -17,6 +17,11 @@ final class LibraryStore {
     var schoolPlace: Place?
     var customFrequentPlaces: [FrequentPlace] = []
 
+    /// Place IDs already looked up this session, including misses with no POI category.
+    private var attemptedCategoryLookups: Set<String> = []
+    /// Session cache of successfully resolved structured category codes, keyed by place ID.
+    private var categoryLookupCache: [String: (category: String?, categoryCode: String)] = [:]
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let loadedFavorites = Self.load(key: favoritesKey, defaults: defaults)
@@ -135,6 +140,80 @@ final class LibraryStore {
     func clearRecents() {
         recents = []
         persist()
+    }
+
+    func needsCategoryBackfill(_ place: Place) -> Bool {
+        let sanitized = Self.sanitizingCategoryCode(place)
+        return !POIIconResolver.isStructuredCategoryCode(sanitized.categoryCode)
+    }
+
+    /// Fetch real MapKit / AMap categories for saved places that still lack `categoryCode`.
+    /// Each place ID is attempted at most once per session.
+    func backfillMissingCategories(lookup: (Place) async -> Place?) async {
+        let candidates = savedPlacesNeedingCategory()
+        var didUpdate = false
+        for place in candidates {
+            let key = categoryLookupKey(for: place)
+            if let cached = categoryLookupCache[key] {
+                applyCategory(cached.category, code: cached.categoryCode, matching: place)
+                didUpdate = true
+                continue
+            }
+            guard !attemptedCategoryLookups.contains(key) else { continue }
+            attemptedCategoryLookups.insert(key)
+            guard let found = await lookup(place),
+                  let code = found.categoryCode,
+                  POIIconResolver.isStructuredCategoryCode(code) else { continue }
+            categoryLookupCache[key] = (found.category, code)
+            applyCategory(found.category, code: code, matching: place)
+            didUpdate = true
+        }
+        if didUpdate {
+            persist()
+            persistFrequent()
+        }
+    }
+
+    private func savedPlacesNeedingCategory() -> [Place] {
+        var places = favorites + recents
+        if let homePlace { places.append(homePlace) }
+        if let workPlace { places.append(workPlace) }
+        if let schoolPlace { places.append(schoolPlace) }
+        places.append(contentsOf: customFrequentPlaces.map(\.place))
+        var seen: Set<String> = []
+        return places.filter { place in
+            guard needsCategoryBackfill(place) else { return false }
+            return seen.insert(categoryLookupKey(for: place)).inserted
+        }
+    }
+
+    private func categoryLookupKey(for place: Place) -> String {
+        if !place.id.isEmpty { return place.id }
+        return "\(place.name)|\(place.point.latitude)|\(place.point.longitude)"
+    }
+
+    private func applyCategory(_ category: String?, code: String, matching place: Place) {
+        func updated(_ candidate: Place) -> Place {
+            guard candidate.id == place.id || (candidate.name == place.name && candidate.point == place.point) else {
+                return candidate
+            }
+            var next = candidate
+            next.categoryCode = code
+            if let category, !category.isEmpty {
+                next.category = category
+            }
+            return next
+        }
+        favorites = favorites.map(updated)
+        recents = recents.map(updated)
+        homePlace = homePlace.map(updated)
+        workPlace = workPlace.map(updated)
+        schoolPlace = schoolPlace.map(updated)
+        customFrequentPlaces = customFrequentPlaces.map { item in
+            var next = item
+            next.place = updated(item.place)
+            return next
+        }
     }
 
     private func persist() {

@@ -56,6 +56,11 @@ final class MockMapProvider: MapDataProvider {
         return Place.fromCoordinate(coordinate ?? MapSession.fallbackCoordinate, name: suggestion.title)
     }
 
+    func lookupStructuredCategory(for place: Place) async -> Place? {
+        _ = place
+        return nil
+    }
+
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
         if reverseDelay > 0 {
             try await Task.sleep(nanoseconds: reverseDelay)

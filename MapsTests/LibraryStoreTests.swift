@@ -73,7 +73,7 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(guessed.categoryCode)
         let stored = LibraryStore.sanitizingCategoryCode(guessed)
         XCTAssertNil(stored.categoryCode)
-        XCTAssertEqual(POIIconResolver.style(for: stored).kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(for: stored).kind, "place")
 
         var structured = guessed
         structured.category = "咖啡"
@@ -87,7 +87,7 @@ final class LibraryStoreTests: XCTestCase {
         var stale = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "星巴克咖啡")
         stale.categoryCode = "cafe"
         XCTAssertNil(LibraryStore.sanitizingCategoryCode(stale).categoryCode)
-        XCTAssertEqual(POIIconResolver.style(for: LibraryStore.sanitizingCategoryCode(stale)).kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(for: LibraryStore.sanitizingCategoryCode(stale)).kind, "place")
 
         var mapKit = stale
         mapKit.category = "咖啡"
@@ -119,7 +119,7 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(store.favorites.first?.categoryCode)
         XCTAssertEqual(store.recents.first?.categoryCode, "110200")
         XCTAssertNil(store.recents.last?.categoryCode)
-        XCTAssertEqual(POIIconResolver.style(for: store.favorites[0]).kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(for: store.favorites[0]).kind, "place")
 
         let reloaded = LibraryStore(defaults: defaults)
         XCTAssertNil(reloaded.favorites.first?.categoryCode)
@@ -143,7 +143,7 @@ final class LibraryStoreTests: XCTestCase {
         let reloaded = LibraryStore(defaults: defaults)
         XCTAssertNil(reloaded.favorites.first?.categoryCode)
         XCTAssertEqual(reloaded.recents.first?.categoryCode, "150500")
-        XCTAssertEqual(POIIconResolver.style(for: reloaded.favorites[0]).kind, "hotel")
+        XCTAssertEqual(POIIconResolver.style(for: reloaded.favorites[0]).kind, "place")
     }
 
     func testLoadingFrequentPlacesStripsLegacyInferredCategoryCodes() throws {
@@ -173,7 +173,7 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(store.workPlace?.categoryCode)
         XCTAssertNil(store.schoolPlace?.categoryCode)
         XCTAssertNil(store.customFrequentPlaces.first?.place.categoryCode)
-        XCTAssertEqual(POIIconResolver.style(for: store.customFrequentPlaces[0].place).kind, "cafe")
+        XCTAssertEqual(POIIconResolver.style(for: store.customFrequentPlaces[0].place).kind, "place")
 
         store.setPlace(structuredHome, for: .home)
         let reloaded = LibraryStore(defaults: defaults)
@@ -181,5 +181,47 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertNil(reloaded.workPlace?.categoryCode)
         XCTAssertNil(reloaded.schoolPlace?.categoryCode)
         XCTAssertNil(reloaded.customFrequentPlaces.first?.place.categoryCode)
+    }
+
+    func testCategoryBackfillDeduplicatesLookupsAndPersistsStructuredCodes() async {
+        var favorite = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.16), name: "柏悦酒店")
+        favorite.id = "park-hyatt"
+        var recent = favorite
+        recent.categoryCode = nil
+        var address = Place.fromCoordinate(.init(latitude: 30.25, longitude: 120.15), name: "文三路1号")
+        address.id = "plain-address"
+
+        let store = LibraryStore(defaults: defaults)
+        store.toggleFavorite(favorite)
+        store.addRecent(recent)
+        store.addRecent(address)
+
+        var lookupCount = 0
+        await store.backfillMissingCategories { place in
+            lookupCount += 1
+            if place.id == "park-hyatt" {
+                var found = place
+                found.category = "酒店"
+                found.categoryCode = "MKPOICategoryHotel"
+                return found
+            }
+            return nil
+        }
+
+        XCTAssertEqual(lookupCount, 2)
+        XCTAssertEqual(store.favorites.first?.categoryCode, "MKPOICategoryHotel")
+        XCTAssertEqual(store.recents.first(where: { $0.id == "park-hyatt" })?.categoryCode, "MKPOICategoryHotel")
+        XCTAssertNil(store.recents.first(where: { $0.id == "plain-address" })?.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: store.favorites[0]).kind, "hotel")
+
+        await store.backfillMissingCategories { _ in
+            lookupCount += 1
+            return nil
+        }
+        XCTAssertEqual(lookupCount, 2)
+
+        let reloaded = LibraryStore(defaults: defaults)
+        XCTAssertEqual(reloaded.favorites.first?.categoryCode, "MKPOICategoryHotel")
+        XCTAssertEqual(reloaded.recents.first(where: { $0.id == "park-hyatt" })?.categoryCode, "MKPOICategoryHotel")
     }
 }
