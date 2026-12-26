@@ -91,14 +91,20 @@ final class LibraryStore {
         if isFavorite(place) {
             favorites.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
         } else {
-            favorites.insert(place, at: 0)
+            favorites.insert(Self.placeByPersistingCategory(place), at: 0)
         }
         persist()
     }
 
+    /// Keep genuine MapKit / AMap category fields. Guessed icon kinds stay out of `categoryCode`
+    /// so later icon improvements still apply to saved recents and favorites.
+    static func placeByPersistingCategory(_ place: Place) -> Place {
+        place
+    }
+
     func addRecent(_ place: Place) {
         recents.removeAll { $0.id == place.id || ($0.name == place.name && $0.point == place.point) }
-        recents.insert(place, at: 0)
+        recents.insert(Self.placeByPersistingCategory(place), at: 0)
         if recents.count > maxRecents {
             recents = Array(recents.prefix(maxRecents))
         }

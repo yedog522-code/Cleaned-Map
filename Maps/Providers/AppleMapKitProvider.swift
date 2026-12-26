@@ -132,6 +132,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 id: suggestion.id,
                 name: suggestion.title,
                 category: nil,
+                categoryCode: nil,
                 address: suggestion.subtitle,
                 point: point,
                 phone: nil,
@@ -162,20 +163,18 @@ final class AppleMapKitProvider: MapDataProvider {
         }
         let mark = marks.first
         let name = mark?.name ?? mark?.thoroughfare ?? "地图选点"
-        let address = [
+        let address = Self.joinedAddress([
             mark?.administrativeArea,
             mark?.locality,
             mark?.subLocality,
             mark?.thoroughfare,
             mark?.subThoroughfare
-        ]
-        .compactMap { $0 }
-        .filter { !$0.isEmpty }
-        .joined()
+        ].compactMap { $0 }.filter { !$0.isEmpty })
         return Place(
             id: String(format: "geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
             category: "地点",
+            categoryCode: nil,
             address: address.isEmpty ? mark?.name : address,
             point: GeoPoint(coordinate),
             phone: nil,
@@ -334,6 +333,7 @@ final class AppleMapKitProvider: MapDataProvider {
             id: item.identifier?.rawValue ?? "\(name)-\(coordinate.latitude)-\(coordinate.longitude)",
             name: name,
             category: localizedCategory(item.pointOfInterestCategory) ?? item.placemark.areasOfInterest?.first,
+            categoryCode: item.pointOfInterestCategory?.rawValue,
             address: address,
             point: GeoPoint(coordinate),
             phone: item.phoneNumber,
@@ -356,7 +356,19 @@ final class AppleMapKitProvider: MapDataProvider {
         .compactMap { $0 }
         .filter { !$0.isEmpty }
         if parts.isEmpty { return placemark.title }
-        return parts.joined()
+        return joinedAddress(parts)
+    }
+
+    static func joinedAddress(_ parts: [String]) -> String {
+        parts.reduce(into: "") { result, part in
+            guard !part.isEmpty else { return }
+            if result.isEmpty {
+                result = part
+                return
+            }
+            let needsSpace = result.last?.isASCII == true || part.first?.isASCII == true
+            result += (needsSpace ? " " : "") + part
+        }
     }
 
     private static func makeRoute(_ route: MKRoute, index: Int, mode: TransportMode) -> PlannedRoute {

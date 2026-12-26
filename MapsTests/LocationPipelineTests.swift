@@ -7,6 +7,17 @@ import XCTest
 final class LocationPipelineTests: XCTestCase {
     private let hangzhou = CLLocationCoordinate2D(latitude: 30.3260, longitude: 120.1280)
 
+    func testJoinedAddressKeepsLatinPartsSeparated() {
+        XCTAssertEqual(
+            AppleMapKitProvider.joinedAddress(["Zhejiang", "Hangzhou", "冯山人巷"]),
+            "Zhejiang Hangzhou 冯山人巷"
+        )
+        XCTAssertEqual(
+            AppleMapKitProvider.joinedAddress(["浙江省", "杭州市", "上城区"]),
+            "浙江省杭州市上城区"
+        )
+    }
+
     func testSelectedRouteDrawsAboveLabelsAtFullOpacity() {
         XCTAssertEqual(RouteOverlayStyle.selectedOverlayLevel, .aboveLabels)
         XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)

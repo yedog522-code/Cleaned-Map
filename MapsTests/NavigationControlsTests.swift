@@ -14,14 +14,17 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.panel, .navigation)
         XCTAssertEqual(session.followMode, .heading)
         XCTAssertEqual(session.navigationMapOrientation, .compass)
-        XCTAssertTrue(session.cameraPosition.followsUserLocation)
-        XCTAssertTrue(session.cameraPosition.followsUserHeading)
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(session.navigationPerspective, .threeD)
+        XCTAssertEqual(camera.pitch, NavigationMapPerspective.threeD.pitch, accuracy: 0.1)
+        try assertHeadingUpPuckIsBelowVisibleCenter(session)
     }
 
     func testWalkingNavigationStartsHeadingUp() async throws {
         let session = try await navigatingSession(mode: .walking)
         XCTAssertEqual(session.followMode, .heading)
-        XCTAssertTrue(session.cameraPosition.followsUserHeading)
+        XCTAssertNotNil(session.cameraPosition.camera)
+        try assertHeadingUpPuckIsBelowVisibleCenter(session)
     }
 
     func testNavigationHeadingChoicesSwitchCameraFollow() async throws {
@@ -29,13 +32,14 @@ final class NavigationControlsTests: XCTestCase {
         session.setNavigationMapOrientation(.northUp)
         XCTAssertEqual(session.navigationMapOrientation, .northUp)
         XCTAssertEqual(session.followMode, .follow)
-        XCTAssertTrue(session.cameraPosition.followsUserLocation)
-        XCTAssertFalse(session.cameraPosition.followsUserHeading)
+        let northCamera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(northCamera.heading, 0, accuracy: 0.1)
+        try assertNorthUpPuckIsNearVisibleCenter(session)
 
         session.setNavigationMapOrientation(.compass)
         XCTAssertEqual(session.navigationMapOrientation, .compass)
         XCTAssertEqual(session.followMode, .heading)
-        XCTAssertTrue(session.cameraPosition.followsUserHeading)
+        try assertHeadingUpPuckIsBelowVisibleCenter(session)
     }
 
     func testReturnToCurrentLocationRestoresNavigationFollowAfterPan() async throws {
@@ -45,14 +49,15 @@ final class NavigationControlsTests: XCTestCase {
 
         session.returnToCurrentLocation()
         XCTAssertEqual(session.followMode, .heading)
-        XCTAssertTrue(session.cameraPosition.followsUserHeading)
+        try assertHeadingUpPuckIsBelowVisibleCenter(session)
 
         session.setNavigationMapOrientation(.northUp)
         session.userDidPanMap()
         session.returnToCurrentLocation()
         XCTAssertEqual(session.followMode, .follow)
-        XCTAssertTrue(session.cameraPosition.followsUserLocation)
-        XCTAssertFalse(session.cameraPosition.followsUserHeading)
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+        try assertNorthUpPuckIsNearVisibleCenter(session)
     }
 
     func testNorthUpResetsStoredCameraHeading() async throws {
@@ -67,12 +72,9 @@ final class NavigationControlsTests: XCTestCase {
         )
         session.setNavigationMapOrientation(.northUp)
         XCTAssertEqual(session.followMode, .follow)
-        try await waitFor {
-            guard let heading = session.cameraPosition.camera?.heading else { return false }
-            return heading < 1 || heading > 359
-        }
         let heading = try XCTUnwrap(session.cameraPosition.camera?.heading)
         XCTAssertTrue(heading < 1 || heading > 359)
+        try assertNorthUpPuckIsNearVisibleCenter(session)
     }
 
     func testCourseTurnsNavigationMapWhenCompassHeadingIsUnavailable() async throws {
@@ -124,6 +126,164 @@ final class NavigationControlsTests: XCTestCase {
     func testNavigationMenuTitlesMatchRequestedChoices() {
         XCTAssertEqual(NavigationMapOrientation.northUp.title, "始终朝北")
         XCTAssertEqual(NavigationMapOrientation.compass.title, "始终和指南针方向相同")
+        XCTAssertEqual(NavigationMapPerspective.twoD.title, "2D")
+        XCTAssertEqual(NavigationMapPerspective.threeD.title, "3D")
+    }
+
+    func testNavigationPerspectiveSwitchesPitchImmediately() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        XCTAssertEqual(session.navigationPerspective, .threeD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 55, accuracy: 0.1)
+
+        session.setNavigationPerspective(.twoD)
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
+
+        session.setNavigationPerspective(.threeD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 55, accuracy: 0.1)
+    }
+
+    func testHeadingAndPerspectiveCombinationsKeepChosenCamera() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        let combinations: [(NavigationMapOrientation, NavigationMapPerspective)] = [
+            (.compass, .twoD),
+            (.compass, .threeD),
+            (.northUp, .twoD),
+            (.northUp, .threeD)
+        ]
+        for (orientation, perspective) in combinations {
+            session.setNavigationMapOrientation(orientation)
+            session.setNavigationPerspective(perspective)
+            let camera = try XCTUnwrap(session.cameraPosition.camera)
+            XCTAssertEqual(session.navigationMapOrientation, orientation)
+            XCTAssertEqual(session.navigationPerspective, perspective)
+            XCTAssertEqual(camera.pitch, perspective.pitch, accuracy: 0.1)
+            if orientation == .northUp {
+                XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+                try assertNorthUpPuckIsNearVisibleCenter(session)
+            } else {
+                try assertHeadingUpPuckIsBelowVisibleCenter(session)
+            }
+        }
+    }
+
+    func testRecenteringPreservesTwoDAndHeadingChoice() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        session.setNavigationPerspective(.twoD)
+        session.setNavigationMapOrientation(.northUp)
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(session.navigationMapOrientation, .northUp)
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(camera.pitch, 0, accuracy: 0.1)
+        XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+
+        session.locationService.accept(
+            CLLocation(
+                coordinate: hangzhou,
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                course: 45,
+                speed: 11,
+                timestamp: Date()
+            )
+        )
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
+    }
+
+    func testNavigationPreservesUserZoomDistance() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        let started = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(started.distance, NavigationCameraFraming.defaultDistance, accuracy: 0.1)
+
+        session.updateMapCamera(
+            MapCamera(
+                centerCoordinate: started.centerCoordinate,
+                distance: 1_600,
+                heading: started.heading,
+                pitch: started.pitch
+            )
+        )
+        session.locationService.accept(
+            CLLocation(
+                coordinate: hangzhou,
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                course: 20,
+                speed: 10,
+                timestamp: Date()
+            )
+        )
+        let updated = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(updated.distance, 1_600, accuracy: 0.1)
+
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        let recentered = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(recentered.distance, 1_600, accuracy: 0.1)
+    }
+
+    func testReturnToCurrentLocationUsesHeadingAwareFraming() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        session.locationService.accept(
+            CLLocation(
+                coordinate: hangzhou,
+                altitude: 0,
+                horizontalAccuracy: 8,
+                verticalAccuracy: 8,
+                course: 0,
+                speed: 10,
+                timestamp: Date()
+            )
+        )
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        try assertHeadingUpPuckIsBelowVisibleCenter(session)
+
+        session.setNavigationMapOrientation(.northUp)
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        try assertNorthUpPuckIsNearVisibleCenter(session)
+    }
+
+    private func assertHeadingUpPuckIsBelowVisibleCenter(_ session: MapSession) throws {
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        let user = try XCTUnwrap(session.locationService.coordinate)
+        let userOnMap = CoordinateTransform.wgs84ToGcj02(user)
+        let heading = camera.heading
+        let ahead = MapSession.coordinate(userOnMap, movedMeters: 40, bearingDegrees: heading)
+        XCTAssertLessThan(
+            GeoPoint(camera.centerCoordinate).distance(to: GeoPoint(ahead)),
+            GeoPoint(camera.centerCoordinate).distance(to: GeoPoint(userOnMap))
+        )
+        let targetY = NavigationCameraFraming.targetScreenY(
+            orientation: .compass,
+            mapHeight: session.mapSize.height,
+            topInset: session.mapTopInset,
+            bottomInset: session.mapBottomInset
+        )
+        XCTAssertGreaterThan(targetY, session.mapSize.height / 2)
+    }
+
+    private func assertNorthUpPuckIsNearVisibleCenter(_ session: MapSession) throws {
+        let camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(camera.heading, 0, accuracy: 0.1)
+        let bounds = NavigationCameraFraming.visibleBounds(
+            mapHeight: session.mapSize.height,
+            topInset: session.mapTopInset,
+            bottomInset: session.mapBottomInset
+        )
+        let targetY = NavigationCameraFraming.targetScreenY(
+            orientation: .northUp,
+            mapHeight: session.mapSize.height,
+            topInset: session.mapTopInset,
+            bottomInset: session.mapBottomInset
+        )
+        XCTAssertEqual(targetY, bounds.top + bounds.height / 2, accuracy: 1)
     }
 
     private func navigatingSession(mode: TransportMode) async throws -> MapSession {

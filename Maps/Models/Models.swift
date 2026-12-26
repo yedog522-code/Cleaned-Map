@@ -137,6 +137,36 @@ enum NavigationMapOrientation: Equatable {
     }
 }
 
+enum NavigationMapPerspective: String, Equatable, CaseIterable, Identifiable {
+    case twoD
+    case threeD
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .twoD: return "2D"
+        case .threeD: return "3D"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .twoD: return "平面地图"
+        case .threeD: return "倾斜导航视角"
+        }
+    }
+
+    var pitch: Double {
+        switch self {
+        case .twoD: return NavigationCameraFraming.twoDPitch
+        case .threeD: return NavigationCameraFraming.threeDPitch
+        }
+    }
+
+    var is3D: Bool { self == .threeD }
+}
+
 enum NavigationHeadingArrow {
     /// Screen rotation for an arrow drawn in map space. Zero when heading is unknown.
     static func rotationDegrees(userHeading: CLLocationDirection?, mapHeading: CLLocationDirection) -> Double {
@@ -203,6 +233,8 @@ struct SearchSuggestion: Identifiable, Hashable {
     var subtitle: String
     var point: GeoPoint?
     var poiId: String?
+    var category: String? = nil
+    var categoryCode: String? = nil
     var completion: MKLocalSearchCompletion? = nil
 }
 
@@ -210,6 +242,7 @@ struct Place: Identifiable, Hashable, Codable {
     var id: String
     var name: String
     var category: String?
+    var categoryCode: String? = nil
     var address: String?
     var point: GeoPoint
     var phone: String?
@@ -233,6 +266,7 @@ struct Place: Identifiable, Hashable, Codable {
             id: String(format: "pin-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
             category: "地点",
+            categoryCode: nil,
             address: nil,
             point: GeoPoint(coordinate),
             phone: nil,

@@ -28,9 +28,10 @@ final class MapSession {
     var is3D = true
     var followMode: FollowMode = .none
     var navigationMapOrientation: NavigationMapOrientation = .compass
+    var navigationPerspective: NavigationMapPerspective = .threeD
+    var showNavigationRouteDetails = false
     var mapCameraHeading: CLLocationDirection = 0
     @ObservationIgnored private var navigationCamera: MapCamera?
-    @ObservationIgnored private var northResetGeneration = 0
     var panel: AppPanel = .home
     var detent: SheetDetent = .collapsed
 
@@ -45,7 +46,10 @@ final class MapSession {
 
     var transportMode: TransportMode = .driving {
         didSet {
-            if transportMode != oldValue && panel == .directions { planRoutes() }
+            if transportMode != oldValue && panel == .directions {
+                selectedRouteIndex = 0
+                planRoutes()
+            }
         }
     }
     var routes: [PlannedRoute] = []
@@ -71,6 +75,9 @@ final class MapSession {
     private let amapTransitProvider: MapDataProvider
     private var routeAwaitingFix = false
     private var lastRouteOrigin: CLLocationCoordinate2D?
+    private var lastRouteDestinationID: String?
+    private var lastRouteMode: TransportMode?
+    private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -152,6 +159,7 @@ final class MapSession {
 
     func onAppear() {
         locationService.requestIfNeeded()
+        NavigationLiveActivityManager.shared.endStaleActivities()
         if !didApplyInitialLocation { applyPitch() }
     }
 
@@ -218,7 +226,7 @@ final class MapSession {
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
             updateNavigationProgress(coordinate: coordinate)
-            if followMode == .heading {
+            if followMode != .none {
                 applyNavigationCamera()
             }
         }
@@ -231,6 +239,10 @@ final class MapSession {
         mapSize = size
         mapTopInset = topInset
         mapBottomInset = bottomInset
+        if panel == .navigation, followMode != .none {
+            applyNavigationCamera()
+            return
+        }
         // Safe area changes move the native tracking center without restarting follow.
         guard followMode == .none, !cameraPosition.positionedByUser else { return }
         if panel == .directions, let route = selectedRoute {
@@ -289,8 +301,22 @@ final class MapSession {
         applyNavigationCamera()
     }
 
+    func setNavigationPerspective(_ perspective: NavigationMapPerspective) {
+        navigationPerspective = perspective
+        guard panel == .navigation else { return }
+        if followMode != .none {
+            applyNavigationCamera()
+        } else if var camera = cameraPosition.camera ?? navigationCamera {
+            camera.pitch = perspective.pitch
+            cameraPosition = .camera(camera)
+        }
+    }
+
     func updateMapCamera(_ camera: MapCamera) {
         navigationCamera = camera
+        if panel == .navigation {
+            navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+        }
         updateMapCameraHeading(camera.heading)
     }
 
@@ -305,7 +331,6 @@ final class MapSession {
         didApplyInitialLocation = true
         pendingRecenter = false
         searchAwaitingFirstFix = false
-        northResetGeneration += 1
         if followMode != .none { followMode = .none }
     }
 
@@ -344,6 +369,9 @@ final class MapSession {
         pendingCustomFrequentTitle = ""
         navigationStepIndex = 0
         navigationProgress = nil
+        showNavigationRouteDetails = false
+        navigationPerspective = .threeD
+        NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
         pendingRecenter = false
     }
@@ -563,6 +591,9 @@ final class MapSession {
             selectedPlace = place
         }
         guard selectedPlace != nil else { return }
+        if selectedPlace?.id != lastRouteDestinationID {
+            selectedRouteIndex = 0
+        }
         cancelSearchWork()
         pendingRecenter = false
         followMode = .none
@@ -579,7 +610,7 @@ final class MapSession {
         cancelRouteWork(clearResults: true)
         let token = routeGeneration.value
         let mode = transportMode
-        if mode == .transit { detent = .large }
+        detent = .large
 
         // The visible region is often centered on the destination. It isn't a route origin.
         guard let origin = locationService.coordinate else {
@@ -601,43 +632,187 @@ final class MapSession {
         routeTask = Task { [weak self] in
             guard let self, self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
             do {
-                var planned = try await planner.routes(from: origin, to: destination, mode: mode)
+                let planned = try await planner.routes(from: origin, to: destination, mode: mode)
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 guard !planned.isEmpty else { throw MapDataError.noResults }
-                if useAMapTransit || (mode == .transit && planner.source == .amap) {
-                    for index in planned.indices { planned[index].sourceLabel = "公交路线由高德提供" }
-                }
-                self.routes = planned
-                self.isPlanningRoute = false
-                self.showsTransitAssistActions = planned.first?.isETAOnly == true
-                self.transitAssistMessage = planned.first?.sourceLabel
-                if let plannedOrigin = self.lastRouteOrigin,
-                   let current = self.locationService.coordinate,
-                   self.panel == .directions,
-                   GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
-                    self.planRoutes()
-                    return
-                }
-                if self.mayFitResponse {
-                    self.followMode = .none
-                    self.fit(route: planned.first)
-                }
+                self.applyPlannedRoutes(
+                    planned,
+                    usedAMapTransit: useAMapTransit || (mode == .transit && planner.source == .amap),
+                    destinationID: destination.id,
+                    mode: mode
+                )
             } catch {
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+                let fallback = await self.fallbackToAMapIfNeeded(
+                    origin: origin,
+                    destination: destination,
+                    mode: mode,
+                    token: token
+                )
+                if fallback.succeeded { return }
                 self.isPlanningRoute = false
                 self.showsTransitAssistActions = mode == .transit
-                if mode == .transit && !self.settings.hasAMapKey {
-                    self.routeError = "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
-                } else if case .amap(let message) = error as? MapDataError {
-                    self.routeError = message
-                } else if case .missingAMapKey = error as? MapDataError {
-                    self.routeError = MapDataError.missingAMapKey.errorDescription
-                } else {
-                    self.routeError = mode == .transit
-                        ? "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
-                        : "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-                }
+                self.routeError = Self.routeFailureMessage(
+                    error: error,
+                    origin: origin,
+                    mode: mode,
+                    dataSource: self.settings.dataSource,
+                    hasAMapKey: self.settings.hasAMapKey,
+                    amapFallbackError: fallback.error
+                )
             }
+        }
+    }
+
+    static func routeFailureMessage(
+        error: Error,
+        origin: CLLocationCoordinate2D,
+        mode: TransportMode,
+        dataSource: MapDataSource,
+        hasAMapKey: Bool,
+        amapFallbackError: Error? = nil
+    ) -> String {
+        if mode == .transit && !hasAMapKey {
+            return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
+        }
+        if let amapFallbackError {
+            return amapFailureMessage(amapFallbackError)
+        }
+        if case .amap(let message) = error as? MapDataError {
+            return message
+        }
+        if case .missingAMapKey = error as? MapDataError {
+            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
+        }
+        if isNetworkFailure(error) {
+            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+        }
+        if mode != .transit,
+           dataSource == .appleMapKit,
+           CoordinateTransform.isInChina(origin),
+           isDirectionsUnavailable(error) {
+            if hasAMapKey {
+                return "暂时无法规划路线，请稍后重试或更换出行方式。"
+            }
+            return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+        }
+        if mode == .transit {
+            return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
+        }
+        return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+    }
+
+    static func isNetworkFailure(_ error: Error) -> Bool {
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
+                return true
+            default:
+                break
+            }
+        }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            return true
+        }
+        if case .network = error as? MapDataError {
+            return true
+        }
+        return false
+    }
+
+    static func isDirectionsUnavailable(_ error: Error) -> Bool {
+        if let mapError = error as? MKError, mapError.code == .directionsNotFound {
+            return true
+        }
+        let nsError = error as NSError
+        if nsError.domain == MKErrorDomain, nsError.code == MKError.Code.directionsNotFound.rawValue {
+            return true
+        }
+        if nsError.domain == "GEOErrorDomain", nsError.code == -7 {
+            return true
+        }
+        return false
+    }
+
+    private static func amapFailureMessage(_ error: Error) -> String {
+        if case .amap(let message) = error as? MapDataError {
+            return message
+        }
+        if case .missingAMapKey = error as? MapDataError {
+            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
+        }
+        if isNetworkFailure(error) {
+            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+        }
+        if let description = (error as? LocalizedError)?.errorDescription, !description.isEmpty {
+            return description
+        }
+        return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
+    }
+
+    private func applyPlannedRoutes(
+        _ planned: [PlannedRoute],
+        usedAMapTransit: Bool,
+        sourceLabel: String? = nil,
+        destinationID: String,
+        mode: TransportMode
+    ) {
+        var routes = planned
+        if usedAMapTransit {
+            for index in routes.indices { routes[index].sourceLabel = "公交路线由高德提供" }
+        } else if let sourceLabel {
+            for index in routes.indices { routes[index].sourceLabel = sourceLabel }
+        }
+        let sameTrip = lastRouteDestinationID == destinationID && lastRouteMode == mode
+        self.routes = routes
+        if !(sameTrip && routes.indices.contains(selectedRouteIndex)) {
+            selectedRouteIndex = 0
+        }
+        lastRouteDestinationID = destinationID
+        lastRouteMode = mode
+        isPlanningRoute = false
+        showsTransitAssistActions = routes.first?.isETAOnly == true
+        transitAssistMessage = routes.first?.sourceLabel
+        detent = .large
+        if let plannedOrigin = lastRouteOrigin,
+           let current = locationService.coordinate,
+           panel == .directions,
+           GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
+            planRoutes()
+            return
+        }
+        if mayFitResponse {
+            followMode = .none
+            fit(route: selectedRoute ?? routes.first)
+        }
+    }
+
+    private func fallbackToAMapIfNeeded(
+        origin: CLLocationCoordinate2D,
+        destination: Place,
+        mode: TransportMode,
+        token: Int
+    ) async -> (succeeded: Bool, error: Error?) {
+        guard !usesInjectedProvider,
+              mode != .transit,
+              settings.dataSource == .appleMapKit,
+              settings.hasAMapKey,
+              CoordinateTransform.isInChina(origin) else { return (false, nil) }
+        do {
+            let planned = try await amapTransitProvider.routes(from: origin, to: destination, mode: mode)
+            guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return (true, nil) }
+            guard !planned.isEmpty else { return (false, MapDataError.noResults) }
+            applyPlannedRoutes(
+                planned,
+                usedAMapTransit: false,
+                sourceLabel: "路线由高德提供",
+                destinationID: destination.id,
+                mode: mode
+            )
+            return (true, nil)
+        } catch {
+            return (false, error)
         }
     }
 
@@ -678,22 +853,28 @@ final class MapSession {
         navigationStepIndex = 0
         navigationProgress = nil
         navigationMapOrientation = .compass
+        navigationPerspective = .threeD
+        showNavigationRouteDetails = false
         followMode = .heading
+        navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
         locationService.startHeadingUpdates()
         applyNavigationCamera()
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)
         }
+        startNavigationLiveActivity()
     }
 
     func endNavigation() {
         panel = .directions
-        detent = .medium
+        detent = .large
         followMode = .none
         navigationMapOrientation = .compass
-        northResetGeneration += 1
+        navigationPerspective = .threeD
+        showNavigationRouteDetails = false
         navigationProgress = nil
+        NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
         if let route = selectedRoute {
             fit(route: route)
@@ -764,7 +945,6 @@ final class MapSession {
         isPlanningRoute = false
         if clearResults {
             routes = []
-            selectedRouteIndex = 0
             routeError = nil
             transitAssistMessage = nil
             showsTransitAssistActions = false
@@ -774,6 +954,9 @@ final class MapSession {
     private func cancelAllWork() {
         cancelSearchWork()
         cancelRouteWork(clearResults: true)
+        selectedRouteIndex = 0
+        lastRouteDestinationID = nil
+        lastRouteMode = nil
         _ = assignmentGeneration.bump()
     }
 
@@ -804,70 +987,37 @@ final class MapSession {
         )
     }
 
-    /// Navigation camera. Compass follow uses MapKit heading when the device has one.
-    /// Without a compass, GPS course turns the map. North-up has to set heading 0
-    /// explicitly because `.userLocation(followsHeading: false)` keeps the current rotation.
+    /// Navigation camera. Heading-up follows compass, then GPS course.
+    /// The puck is framed in the visible map: lower third when heading-up,
+    /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera() {
         guard panel == .navigation, followMode != .none else { return }
-        if navigationMapOrientation == .northUp {
-            applyNativeFollowCamera()
-            scheduleNorthHeadingReset()
-            return
-        }
-        northResetGeneration += 1
-        if locationService.headingDegrees == nil,
-           let course = locationService.courseDegrees,
-           course >= 0,
-           let coordinate = locationService.coordinate {
-            applyCourseHeadingCamera(course: course, coordinate: coordinate)
-            return
-        }
-        applyNativeFollowCamera()
-    }
-
-    private func applyCourseHeadingCamera(course: CLLocationDirection, coordinate: CLLocationCoordinate2D) {
+        guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
-        let center = CoordinateTransform.wgs84ToGcj02(coordinate)
-        let distance = navigationCamera?.distance ?? 900
-        let pitch = navigationCamera?.pitch ?? 0
-        cameraPosition = .camera(
-            MapCamera(
-                centerCoordinate: center,
-                distance: distance,
-                heading: course,
-                pitch: pitch
-            )
-        )
-    }
 
-    private func scheduleNorthHeadingReset() {
-        northResetGeneration += 1
-        let token = northResetGeneration
-        Task { @MainActor in
-            for _ in 0..<10 {
-                try? await Task.sleep(for: .milliseconds(80))
-                guard token == northResetGeneration else { return }
-                guard panel == .navigation, followMode == .follow, navigationMapOrientation == .northUp else { return }
-                guard let camera = navigationCamera else { continue }
-                let heading = camera.heading
-                if heading < 1 || heading > 359 {
-                    applyNativeFollowCamera()
-                    return
-                }
-                cameraPosition = .camera(
-                    MapCamera(
-                        centerCoordinate: camera.centerCoordinate,
-                        distance: camera.distance,
-                        heading: 0,
-                        pitch: camera.pitch
-                    )
-                )
-                try? await Task.sleep(for: .milliseconds(280))
-                guard token == northResetGeneration, followMode == .follow, navigationMapOrientation == .northUp else { return }
-                applyNativeFollowCamera()
-                return
-            }
+        let heading: CLLocationDirection
+        if navigationMapOrientation == .northUp {
+            heading = 0
+        } else {
+            heading = NavigationHeadingArrow.preferredHeading(
+                compass: locationService.headingDegrees,
+                course: locationService.courseDegrees
+            ) ?? max(mapCameraHeading, 0)
         }
+
+        let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)
+        navigationCameraDistance = distance
+        let framed = NavigationCameraFraming.camera(
+            userWGS84: coordinate,
+            heading: heading,
+            distance: distance,
+            is3D: navigationPerspective.is3D,
+            mapHeight: mapSize.height,
+            topInset: mapTopInset,
+            bottomInset: mapBottomInset,
+            orientation: navigationMapOrientation
+        )
+        cameraPosition = .camera(framed)
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.
@@ -893,7 +1043,7 @@ final class MapSession {
         return Self.coordinate(coordinate, movedMeters: meters, bearingDegrees: screenDownBearing)
     }
 
-    static func coordinate(
+    nonisolated static func coordinate(
         _ coordinate: CLLocationCoordinate2D,
         movedMeters: Double,
         bearingDegrees: CLLocationDirection
@@ -912,11 +1062,17 @@ final class MapSession {
     }
 
     func applyPitch() {
+        if panel == .navigation {
+            if followMode != .none {
+                applyNavigationCamera()
+            }
+            return
+        }
         if followMode != .none {
             applyNativeFollowCamera()
             return
         }
-        if panel == .directions || panel == .navigation, let route = selectedRoute {
+        if panel == .directions, let route = selectedRoute {
             fit(route: route)
             return
         }
@@ -993,5 +1149,41 @@ final class MapSession {
         if navigationStepIndex != progress.stepIndex {
             navigationStepIndex = progress.stepIndex
         }
+        updateNavigationLiveActivity()
+    }
+
+    private func startNavigationLiveActivity() {
+        NavigationLiveActivityManager.shared.start(
+            destinationName: selectedPlace?.name ?? "目的地",
+            transportModeTitle: transportMode.title,
+            state: currentLiveActivityState()
+        )
+    }
+
+    private func updateNavigationLiveActivity() {
+        guard panel == .navigation else { return }
+        NavigationLiveActivityManager.shared.update(
+            destinationName: selectedPlace?.name ?? "目的地",
+            transportModeTitle: transportMode.title,
+            state: currentLiveActivityState()
+        )
+    }
+
+    private func currentLiveActivityState() -> NavigationActivityAttributes.ContentState {
+        let arrived = navigationProgress?.hasArrived == true
+        return NavigationLiveActivityFormatting.contentState(
+            instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
+            symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
+            distanceToManeuverMeters: navigationProgress?.distanceToManeuverMeters
+                ?? currentNavigationStep?.distanceMeters
+                ?? 0,
+            remainingTimeSeconds: navigationProgress?.remainingDurationSeconds
+                ?? selectedRoute?.durationSeconds
+                ?? 0,
+            remainingDistanceMeters: navigationProgress?.remainingDistanceMeters
+                ?? selectedRoute?.distanceMeters
+                ?? 0,
+            hasArrived: arrived
+        )
     }
 }

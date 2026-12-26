@@ -22,6 +22,7 @@ enum AMapRouteParser {
                 id: id,
                 name: name,
                 category: AMapJSON.string(poi["type"]),
+                categoryCode: AMapJSON.string(poi["typecode"]),
                 address: address,
                 point: GeoPoint(wgs),
                 phone: AMapJSON.string(business?["tel"]) ?? AMapJSON.string(poi["tel"]),

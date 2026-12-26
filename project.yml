@@ -21,6 +21,10 @@ targets:
       - path: Maps
         excludes:
           - Info.plist
+      - path: Shared
+    dependencies:
+      - target: MapsWidgets
+        embed: true
     info:
       path: Maps/Info.plist
       properties:
@@ -35,6 +39,7 @@ targets:
         UIRequiresFullScreen: true
         UIStatusBarStyle: UIStatusBarStyleDefault
         NSLocationWhenInUseUsageDescription: 地图需要使用你的位置来显示当前位置、搜索附近地点并规划路线。
+        NSSupportsLiveActivities: true
         ITSAppUsesNonExemptEncryption: false
         MKDirectionsApplicationSupportedModes:
           - MKDirectionsModeCar
@@ -51,6 +56,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: 地图
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.navigation
         INFOPLIST_KEY_NSLocationWhenInUseUsageDescription: 地图需要使用你的位置来显示当前位置、搜索附近地点并规划路线。
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
@@ -81,3 +87,32 @@ targets:
         IPHONEOS_DEPLOYMENT_TARGET: "18.0"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Maps.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Maps"
         BUNDLE_LOADER: "$(TEST_HOST)"
+  MapsWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MapsWidgets
+        excludes:
+          - Info.plist
+      - path: Shared
+    info:
+      path: MapsWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: 地图导航
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mapsbaseline.Maps.MapsWidgets
+        PRODUCT_NAME: MapsWidgets
+        INFOPLIST_FILE: MapsWidgets/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: CQC8M4FRBN
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "Apple Development"
+        SKIP_INSTALL: YES
+        APPLICATION_EXTENSION_API_ONLY: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+        SWIFT_EMIT_LOC_STRINGS: YES

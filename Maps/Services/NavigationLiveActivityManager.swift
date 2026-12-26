@@ -1,0 +1,191 @@
+import Foundation
+
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
+
+/// Policy helpers for Live Activity lifetime. Kept free of ActivityKit so unit tests can cover races.
+enum NavigationLiveActivityPolicy {
+    static let staleInterval: TimeInterval = 300
+
+    static func staleDate(from now: Date = Date()) -> Date {
+        now.addingTimeInterval(staleInterval)
+    }
+
+    static func shouldKeepRequestedActivity(
+        requestToken: UUID,
+        currentToken: UUID,
+        isRunning: Bool
+    ) -> Bool {
+        isRunning && requestToken == currentToken
+    }
+
+    static func shouldRestartFromUpdate(
+        isRunning: Bool,
+        hasActivity: Bool,
+        startInFlight: Bool
+    ) -> Bool {
+        isRunning && !hasActivity && !startInFlight
+    }
+}
+
+/// Starts, updates, and ends the navigation Live Activity.
+/// Safe when Live Activities are unsupported, disabled, or ActivityKit throws.
+@MainActor
+final class NavigationLiveActivityManager {
+    static let shared = NavigationLiveActivityManager()
+
+    private var lastState: NavigationActivityAttributes.ContentState?
+    private var lastPublishedAt: Date?
+    private(set) var isRunning = false
+    private(set) var startInFlight = false
+    private var operation = UUID()
+
+    #if canImport(ActivityKit)
+    private var activity: Activity<NavigationActivityAttributes>?
+    #endif
+
+    func start(
+        destinationName: String,
+        transportModeTitle: String,
+        state: NavigationActivityAttributes.ContentState
+    ) {
+        let token = UUID()
+        operation = token
+        lastState = state
+        lastPublishedAt = Date()
+        isRunning = true
+        startInFlight = true
+
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else {
+            startInFlight = false
+            return
+        }
+        Task { [weak self] in
+            await self?.restart(
+                token: token,
+                destinationName: destinationName,
+                transportModeTitle: transportModeTitle,
+                state: state
+            )
+            guard let self, self.operation == token else { return }
+            self.startInFlight = false
+        }
+        #else
+        startInFlight = false
+        #endif
+    }
+
+    func update(
+        destinationName: String,
+        transportModeTitle: String,
+        state: NavigationActivityAttributes.ContentState
+    ) {
+        guard isRunning else { return }
+        let now = Date()
+        guard NavigationLiveActivityThrottle.shouldPublish(
+            previous: lastState,
+            next: state,
+            lastPublishedAt: lastPublishedAt,
+            now: now
+        ) else { return }
+        lastState = state
+        lastPublishedAt = now
+
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let content = ActivityContent(
+            state: state,
+            staleDate: NavigationLiveActivityPolicy.staleDate(from: now)
+        )
+        if let activity {
+            Task { await activity.update(content) }
+            return
+        }
+        guard NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+            isRunning: isRunning,
+            hasActivity: activity != nil,
+            startInFlight: startInFlight
+        ) else { return }
+        start(destinationName: destinationName, transportModeTitle: transportModeTitle, state: state)
+        #endif
+    }
+
+    func end() {
+        operation = UUID()
+        isRunning = false
+        startInFlight = false
+        lastState = nil
+        lastPublishedAt = nil
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else { return }
+        let current = activity
+        activity = nil
+        Task {
+            if let current {
+                await current.end(nil, dismissalPolicy: .immediate)
+            }
+            await Self.endAll()
+        }
+        #endif
+    }
+
+    func endStaleActivities() {
+        guard !isRunning else { return }
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *) else { return }
+        Task { await Self.endAll() }
+        #endif
+    }
+
+    #if canImport(ActivityKit)
+    @available(iOS 16.2, *)
+    private func restart(
+        token: UUID,
+        destinationName: String,
+        transportModeTitle: String,
+        state: NavigationActivityAttributes.ContentState
+    ) async {
+        await Self.endAll()
+        guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+            requestToken: token,
+            currentToken: operation,
+            isRunning: isRunning
+        ) else { return }
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        let attributes = NavigationActivityAttributes(
+            destinationName: destinationName,
+            transportModeTitle: transportModeTitle
+        )
+        let content = ActivityContent(
+            state: state,
+            staleDate: NavigationLiveActivityPolicy.staleDate()
+        )
+        do {
+            let requested = try Activity.request(attributes: attributes, content: content, pushType: nil)
+            guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                requestToken: token,
+                currentToken: operation,
+                isRunning: isRunning
+            ) else {
+                await requested.end(nil, dismissalPolicy: .immediate)
+                return
+            }
+            activity = requested
+        } catch {
+            if operation == token {
+                activity = nil
+            }
+        }
+    }
+
+    @available(iOS 16.2, *)
+    private static func endAll() async {
+        for activity in Activity<NavigationActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+    #endif
+}

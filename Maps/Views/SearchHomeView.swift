@@ -189,9 +189,7 @@ struct SearchHomeView: View {
                             session.chooseSuggestion(suggestion)
                         } label: {
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: "mappin.circle.fill")
-                                    .foregroundStyle(MapsTheme.blue)
-                                    .font(.title3)
+                                suggestionIcon(suggestion)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(suggestion.title)
                                         .font(.body.weight(.medium))
@@ -269,12 +267,7 @@ struct PlaceRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ZStack {
-                    Circle().fill(MapsTheme.blue.opacity(0.12))
-                    Image(systemName: "mappin")
-                        .foregroundStyle(MapsTheme.blue)
-                }
-                .frame(width: 36, height: 36)
+                POIIconBadge(style: POIIconResolver.style(for: place))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(place.name)
                         .font(.body.weight(.medium))
@@ -296,6 +289,31 @@ struct PlaceRow: View {
         }
         .buttonStyle(.plain)
     }
+}
+
+struct POIIconBadge: View {
+    let style: POIIconStyle
+
+    var body: some View {
+        ZStack {
+            Circle().fill(style.color.opacity(0.14))
+            Image(systemName: style.symbolName)
+                .foregroundStyle(style.color)
+        }
+        .frame(width: 36, height: 36)
+        .accessibilityHidden(true)
+    }
+}
+
+private func suggestionIcon(_ suggestion: SearchSuggestion) -> some View {
+    let style = POIIconResolver.style(for: suggestion)
+    return ZStack {
+        Circle().fill(style.color.opacity(0.14))
+        Image(systemName: style.symbolName)
+            .foregroundStyle(style.color)
+            .font(.body.weight(.semibold))
+    }
+    .frame(width: 32, height: 32)
 }
 
 private struct SearchBarChrome: ViewModifier {
