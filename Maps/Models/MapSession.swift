@@ -58,6 +58,7 @@ final class MapSession {
     var routeError: String?
     var navigationStepIndex = 0
     private(set) var navigationProgress: NavigationProgress?
+    @ObservationIgnored private var navigationEngine: NavigationEngine?
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -972,6 +973,7 @@ final class MapSession {
             planRoutes()
             return
         }
+        navigationEngine = NavigationEngine(route: route)
         panel = .navigation
         detent = .collapsed
         searchResults = selectedPlace.map { [$0] } ?? []
@@ -1007,6 +1009,7 @@ final class MapSession {
         navigationStepIndex = 0
         navigationProgress = nil
         navigationCamera = nil
+        navigationEngine = nil
         cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
@@ -1287,9 +1290,8 @@ final class MapSession {
     }
 
     private func updateNavigationProgress(coordinate: CLLocationCoordinate2D) {
-        guard let route = selectedRoute else { return }
-        let progress = NavigationEngine.progress(
-            along: route,
+        guard let navigationEngine else { return }
+        let progress = navigationEngine.progress(
             from: coordinate,
             previousStepIndex: navigationStepIndex
         )
