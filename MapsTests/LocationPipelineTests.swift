@@ -64,6 +64,18 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertFalse(LocationService.isUsable(fix(hangzhou, accuracy: -1, age: 0)))
     }
 
+    func testForegroundDiscardsAnExpiredFixAndIgnoresIdleBackgroundUpdates() {
+        let service = authorizedService()
+        let original = fix(hangzhou, accuracy: 8, age: 0)
+        service.accept(original)
+        service.setBackgrounded(true)
+        service.accept(fix(.init(latitude: 30.4, longitude: 120.2), accuracy: 8, age: 0))
+        XCTAssertEqual(service.location, original)
+        service.setBackgrounded(false, now: original.timestamp.addingTimeInterval(30))
+        XCTAssertNil(service.coordinate)
+        XCTAssertNil(service.distanceLocation)
+    }
+
     func testStaleCachedFixIsRejected() {
         let service = authorizedService()
         let stale = fix(hangzhou, accuracy: 10, age: 45)

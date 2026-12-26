@@ -5,9 +5,24 @@ import Observation
 @MainActor
 @Observable
 final class LocationService: NSObject, CLLocationManagerDelegate {
-    var authorization: CLAuthorizationStatus
+    var authorization: CLAuthorizationStatus {
+        didSet {
+            guard oldValue != authorization else { return }
+            if isAuthorized {
+                start()
+            } else {
+                stop()
+                location = nil
+                distanceLocation = nil
+                headingDegrees = nil
+                courseDegrees = nil
+                onUpdate?()
+            }
+        }
+    }
     @ObservationIgnored private(set) var location: CLLocation?
     @ObservationIgnored var onUpdate: (() -> Void)?
+    @ObservationIgnored var onFixFailure: (() -> Void)?
     private(set) var distanceLocation: CLLocation?
     private(set) var headingDegrees: CLLocationDirection?
     private(set) var courseDegrees: CLLocationDirection?
@@ -18,7 +33,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     static let maximumFixAge: TimeInterval = 20
 
     private let manager: CLLocationManager?
-    private var isNavigating = false
+    @ObservationIgnored private(set) var isNavigating = false
+    @ObservationIgnored private(set) var isBackgrounded = false
 
     init(manager: CLLocationManager? = CLLocationManager()) {
         self.manager = manager
@@ -26,7 +42,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         super.init()
         guard let manager else { return }
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 10
         manager.activityType = .otherNavigation
         manager.pausesLocationUpdatesAutomatically = false
@@ -46,8 +62,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func requestIfNeeded() {
-        guard let manager else { return }
-        switch manager.authorizationStatus {
+        guard let manager, !isBackgrounded else { return }
+        if authorization != manager.authorizationStatus {
+            authorization = manager.authorizationStatus
+            if isAuthorized { return }
+        }
+        switch authorization {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
@@ -59,31 +79,48 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     func requestFreshFix() {
         requestIfNeeded()
-        guard isAuthorized, let manager else { return }
-        manager.desiredAccuracy = kCLLocationAccuracyBestForNavigation
-        manager.requestLocation()
+        guard isAuthorized, !isBackgrounded else { return }
+        manager?.requestLocation()
     }
 
     func setNavigating(_ navigating: Bool, walking: Bool = false) {
         guard isNavigating != navigating else { return }
         isNavigating = navigating
         manager?.distanceFilter = navigating ? kCLDistanceFilterNone : 10
-        manager?.desiredAccuracy = kCLLocationAccuracyBestForNavigation
+        manager?.desiredAccuracy = navigating ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         manager?.activityType = navigating
             ? (walking ? .fitness : .automotiveNavigation)
             : .otherNavigation
         if navigating {
-            manager?.startUpdatingLocation()
-            startHeadingUpdates()
+            start()
         } else {
             manager?.stopUpdatingHeading()
             headingDegrees = nil
+            if isBackgrounded { manager?.stopUpdatingLocation() }
         }
     }
 
-    func start() {
+    func setBackgrounded(_ backgrounded: Bool, now: Date = Date()) {
+        guard isBackgrounded != backgrounded else { return }
+        isBackgrounded = backgrounded
+        if backgrounded {
+            manager?.stopUpdatingHeading()
+            headingDegrees = nil
+            if !isNavigating { manager?.stopUpdatingLocation() }
+        } else {
+            if let location, !Self.isUsable(location, now: now) {
+                self.location = nil
+                distanceLocation = nil
+                courseDegrees = nil
+            }
+            requestFreshFix()
+        }
+    }
+
+    private func start() {
+        guard isAuthorized, !isBackgrounded || isNavigating else { return }
         manager?.startUpdatingLocation()
-        if isNavigating { startHeadingUpdates() }
+        if isNavigating && !isBackgrounded { startHeadingUpdates() }
     }
 
     private func startHeadingUpdates() {
@@ -92,26 +129,16 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         manager.startUpdatingHeading()
     }
 
-    func stop() {
+    private func stop() {
         manager?.stopUpdatingLocation()
         manager?.stopUpdatingHeading()
     }
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        Task { @MainActor in
-            guard authorization != status else { return }
-            authorization = status
-            if isAuthorized {
-                start()
-            } else if isDenied {
-                stop()
-                location = nil
-                distanceLocation = nil
-                headingDegrees = nil
-                courseDegrees = nil
-                onUpdate?()
-            }
+        // Read the current status on the main actor in case callbacks were queued.
+        Task { @MainActor [weak self] in
+            guard let self, let manager = self.manager else { return }
+            self.authorization = manager.authorizationStatus
         }
     }
 
@@ -121,13 +148,17 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        // A failed one-shot request leaves the last accepted fix in place.
+        Task { @MainActor [weak self] in
+            guard let self, let manager = self.manager else { return }
+            self.authorization = manager.authorizationStatus
+            if self.location == nil, self.isAuthorized { self.onFixFailure?() }
+        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let degrees = NavigationHeadingArrow.headingDegrees(from: newHeading)
         Task { @MainActor in
-            guard isNavigating, !isDenied, headingDegrees != degrees else { return }
+            guard isNavigating, !isBackgrounded, isAuthorized, headingDegrees != degrees else { return }
             headingDegrees = degrees
             onUpdate?()
         }
@@ -141,7 +172,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func accept(_ fix: CLLocation) {
-        guard !isDenied, Self.isUsable(fix) else { return }
+        guard !isDenied, manager == nil || isAuthorized, !isBackgrounded || isNavigating,
+              Self.isUsable(fix) else { return }
         if let previous = location, previous.timestamp > fix.timestamp { return }
         if let previous = location,
            fix.horizontalAccuracy > previous.horizontalAccuracy + 20,

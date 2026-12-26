@@ -120,6 +120,7 @@ final class MapSession {
             usesInjectedProvider = false
         }
         self.locationService.onUpdate = { [weak self] in self?.handleLocationUpdate() }
+        self.locationService.onFixFailure = { [weak self] in self?.handleFixFailure() }
     }
 
     private var searchCenter: CLLocationCoordinate2D {
@@ -166,6 +167,32 @@ final class MapSession {
         scheduleCategoryBackfill()
     }
 
+    func setBackgrounded(_ backgrounded: Bool) {
+        guard backgrounded != locationService.isBackgrounded else { return }
+        locationService.setBackgrounded(backgrounded)
+        if backgrounded {
+            categoryBackfillTask?.cancel()
+            categoryBackfillTask = nil
+            suggestionCategoryTask?.cancel()
+        } else {
+            if panel != .navigation { scheduleCategoryBackfill() }
+            if panel == .search { resolveSuggestionCategories(token: searchGeneration.value) }
+            if panel == .navigation { applyNavigationCamera() }
+        }
+    }
+
+    private func handleFixFailure() {
+        if routeAwaitingFix, panel == .directions {
+            routeError = "暂时无法获取当前位置，请检查定位信号后重试。定位恢复后将自动规划路线。"
+        }
+        if pendingRecenter || pendingFrequentCurrentLocation {
+            bannerMessage = "暂时无法获取当前位置，请检查定位信号后重试。"
+            pendingRecenter = false
+            pendingFrequentCurrentLocation = false
+            followMode = .none
+        }
+    }
+
     private func refreshProvider() {
         cancelSearchWork()
         cancelRouteWork(clearResults: panel == .directions)
@@ -200,25 +227,30 @@ final class MapSession {
     }
 
     private func handleLocationUpdate() {
-        if routeAwaitingFix, panel == .directions { planRoutes() }
-        if panel == .directions,
-           !isPlanningRoute,
-           let planned = lastRouteOrigin,
-           let coordinate = locationService.coordinate,
-           GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
-            planRoutes()
-        }
         guard let coordinate = locationService.coordinate else {
-            if locationService.isDenied {
-                if pendingRecenter || pendingFrequentCurrentLocation {
-                    bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
-                }
-                pendingRecenter = false
-                pendingFrequentCurrentLocation = false
-                followMode = .none
-                if cameraPosition.followsUserLocation { cameraPosition = .region(visibleRegion) }
+            guard !locationService.isAuthorized else { return }
+            if pendingRecenter || pendingFrequentCurrentLocation || panel == .navigation {
+                bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
             }
+            pendingRecenter = false
+            pendingFrequentCurrentLocation = false
+            followMode = .none
+            if cameraPosition.followsUserLocation { cameraPosition = .region(visibleRegion) }
+            if panel == .navigation {
+                stopNavigation()
+                panel = .directions
+                detent = .large
+            }
+            if panel == .directions { planRoutes() }
             return
+        }
+        if panel == .directions, !isPlanningRoute {
+            if routeAwaitingFix {
+                planRoutes()
+            } else if let planned = lastRouteOrigin,
+                      GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
+                planRoutes()
+            }
         }
 
         if pendingFrequentCurrentLocation, frequentAssignment != nil {
@@ -366,6 +398,7 @@ final class MapSession {
     }
 
     func collapseHome() {
+        stopNavigation()
         cancelAllWork()
         dismissKeyboard()
         searchText = ""
@@ -376,12 +409,6 @@ final class MapSession {
         if !cameraPosition.followsUserLocation { followMode = .none }
         frequentAssignment = nil
         pendingCustomFrequentTitle = ""
-        navigationStepIndex = 0
-        navigationProgress = nil
-        showNavigationRouteDetails = false
-        navigationPerspective = .threeD
-        NavigationLiveActivityManager.shared.end()
-        locationService.setNavigating(false)
         pendingRecenter = false
     }
 
@@ -498,6 +525,7 @@ final class MapSession {
     }
 
     func selectPlace(_ place: Place) {
+        stopNavigation()
         cancelSearchWork()
         pendingRecenter = false
         followMode = .none
@@ -516,6 +544,7 @@ final class MapSession {
     }
 
     private func scheduleCategoryBackfill() {
+        guard !locationService.isBackgrounded else { return }
         guard categoryBackfillTask == nil else {
             categoryBackfillNeedsRerun = true
             return
@@ -563,6 +592,7 @@ final class MapSession {
     }
 
     private func resolveSuggestionCategories(token: Int) {
+        guard !locationService.isBackgrounded else { return }
         let candidates = suggestions.prefix(6).enumerated().filter {
             !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
         }
@@ -692,6 +722,7 @@ final class MapSession {
             selectedPlace = place
         }
         guard selectedPlace != nil else { return }
+        stopNavigation()
         if selectedPlace?.id != lastRouteDestinationID {
             selectedRouteIndex = 0
         }
@@ -707,6 +738,10 @@ final class MapSession {
     }
 
     func planRoutes() {
+        if panel == .navigation {
+            stopNavigation()
+            panel = .directions
+        }
         guard panel == .directions, let destination = selectedPlace else { return }
         cancelRouteWork(clearResults: true)
         let token = routeGeneration.value
@@ -715,16 +750,18 @@ final class MapSession {
 
         // The visible region is often centered on the destination. It isn't a route origin.
         guard let origin = locationService.coordinate else {
-            routeAwaitingFix = !locationService.isDenied
-            routeError = routeAwaitingFix ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
+            // A later grant can resume planning, but only from a fresh fix.
+            routeAwaitingFix = true
+            routeError = !locationService.isDenied ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
             showsTransitAssistActions = mode == .transit
-            if routeAwaitingFix { locationService.requestFreshFix() }
+            if !locationService.isDenied { locationService.requestFreshFix() }
             return
         }
 
         // Ask Core Location for a fresh navigation-grade fix. A later update
         // replans only when that fix moves the origin by more than 45 m.
         locationService.requestFreshFix()
+        guard routeGeneration.isCurrent(token) else { return }
         lastRouteOrigin = origin
         isPlanningRoute = true
         mayFitResponse = true
@@ -918,13 +955,17 @@ final class MapSession {
     }
 
     func selectRoute(_ index: Int) {
-        guard routes.indices.contains(index) else { return }
+        guard panel == .directions, routes.indices.contains(index) else { return }
         selectedRouteIndex = index
         fit(route: routes[index])
     }
 
     func startNavigation() {
-        guard let route = selectedRoute, !route.isETAOnly else { return }
+        guard panel == .directions, !isPlanningRoute, let route = selectedRoute, !route.isETAOnly else { return }
+        guard !locationService.isDenied, locationService.coordinate != nil else {
+            planRoutes()
+            return
+        }
         panel = .navigation
         detent = .collapsed
         searchResults = selectedPlace.map { [$0] } ?? []
@@ -944,18 +985,24 @@ final class MapSession {
     }
 
     func endNavigation() {
+        guard panel == .navigation else { return }
+        stopNavigation()
         panel = .directions
         detent = .large
+        if let route = selectedRoute { fit(route: route) }
+    }
+
+    private func stopNavigation() {
+        guard panel == .navigation else { return }
         followMode = .none
         navigationMapOrientation = .compass
         navigationPerspective = .threeD
         showNavigationRouteDetails = false
+        navigationStepIndex = 0
         navigationProgress = nil
+        navigationCamera = nil
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
-        if let route = selectedRoute {
-            fit(route: route)
-        }
     }
 
     func distanceText(for place: Place) -> String? {
@@ -1070,7 +1117,7 @@ final class MapSession {
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera() {
-        guard panel == .navigation, followMode != .none else { return }
+        guard panel == .navigation, followMode != .none, !locationService.isBackgrounded else { return }
         guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
 

@@ -639,6 +639,30 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertNil(session.bannerMessage)
     }
 
+    func testPermissionLossCancelsPlanningAndGrantWaitsForANewFix() async throws {
+        let provider = MockMapProvider()
+        provider.holdRoute = true
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(hangzhou))
+        try await waitFor { provider.pendingRoute != nil }
+        session.locationService.authorization = .denied
+        XCTAssertNil(session.locationService.coordinate)
+        XCTAssertFalse(session.isPlanningRoute)
+        XCTAssertTrue(session.routeError?.contains("允许") == true)
+        provider.pendingRoute?.resume(throwing: MapDataError.noResults)
+        try await waitFor { provider.heldRouteReturned }
+        XCTAssertTrue(session.routeError?.contains("允许") == true)
+        provider.holdRoute = false
+        session.locationService.authorization = .authorizedWhenInUse
+        XCTAssertEqual(provider.routeModes.count, 1)
+        session.locationService.onFixFailure?()
+        XCTAssertTrue(session.routeError?.contains("定位信号") == true)
+        session.locationService.accept(Self.fix(hangzhou))
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(provider.routeModes.count, 2)
+        XCTAssertNil(session.routeError)
+    }
+
     func testActiveNavigationUpdatesGuidanceFromLocationFixes() async throws {
         let start = hangzhou
         let mid = CLLocationCoordinate2D(latitude: 30.2781, longitude: 120.1551)
