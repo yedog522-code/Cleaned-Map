@@ -57,7 +57,7 @@ struct PlaceDetailView: View {
                             title: session.library.isFavorite(place) ? "已收藏" : "收藏",
                             symbol: session.library.isFavorite(place) ? "heart.fill" : "heart"
                         ) {
-                            session.library.toggleFavorite(place)
+                            session.toggleFavorite(place)
                         }
 
                         ShareLink(item: place.shareText) {

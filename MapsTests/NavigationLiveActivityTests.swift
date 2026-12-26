@@ -159,6 +159,80 @@ final class NavigationLiveActivityTests: XCTestCase {
         XCTAssertFalse(manager.isRunning)
     }
 
+    func testStaleEndTaskDoesNotTerminateRestartedActivity() {
+        let endToken = UUID()
+        let restartToken = UUID()
+        let eligible = NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
+            capturedIDs: ["old-activity"],
+            liveActivityIDs: ["old-activity", "new-activity"],
+            currentActivityID: "new-activity"
+        )
+        XCTAssertEqual(eligible, ["old-activity"])
+        XCTAssertFalse(eligible.contains("new-activity"))
+        XCTAssertFalse(
+            NavigationLiveActivityPolicy.shouldSweepRemainingActivities(
+                endToken: endToken,
+                currentToken: restartToken,
+                isRunning: true
+            )
+        )
+        XCTAssertTrue(
+            NavigationLiveActivityPolicy.shouldSweepRemainingActivities(
+                endToken: endToken,
+                currentToken: endToken,
+                isRunning: false
+            )
+        )
+    }
+
+    func testQuickEndThenRestartKeepsNewSessionRunning() {
+        let manager = NavigationLiveActivityManager()
+        let state = sampleState(instruction: "出发", distance: 20, remaining: 800, time: 180)
+        manager.start(destinationName: "Target", transportModeTitle: "驾车", state: state)
+        manager.end()
+        manager.start(destinationName: "Target", transportModeTitle: "驾车", state: state)
+        XCTAssertTrue(manager.isRunning)
+        manager.update(destinationName: "Target", transportModeTitle: "驾车", state: state)
+        XCTAssertTrue(manager.isRunning)
+        manager.end()
+        XCTAssertFalse(manager.isRunning)
+    }
+
+    func testStaleRestartCleanupDoesNotEndNewerSessionActivity() {
+        let staleToken = UUID()
+        let currentToken = UUID()
+        XCTAssertEqual(
+            NavigationLiveActivityPolicy.activityIDsEligibleToEndDuringRestart(
+                capturedIDs: ["old-activity"],
+                liveActivityIDs: ["old-activity", "new-activity"],
+                currentActivityID: "new-activity",
+                requestToken: staleToken,
+                currentToken: currentToken,
+                isRunning: true
+            ),
+            []
+        )
+        XCTAssertEqual(
+            NavigationLiveActivityPolicy.activityIDsEligibleToEndDuringRestart(
+                capturedIDs: ["old-activity"],
+                liveActivityIDs: ["old-activity"],
+                currentActivityID: nil,
+                requestToken: currentToken,
+                currentToken: currentToken,
+                isRunning: true
+            ),
+            ["old-activity"]
+        )
+        XCTAssertEqual(
+            NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
+                capturedIDs: ["old-activity"],
+                liveActivityIDs: ["old-activity", "new-activity"],
+                currentActivityID: "new-activity"
+            ),
+            ["old-activity"]
+        )
+    }
+
     private func sampleState(
         instruction: String,
         distance: Double,

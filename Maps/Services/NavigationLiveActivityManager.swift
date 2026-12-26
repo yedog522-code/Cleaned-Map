@@ -27,6 +27,49 @@ enum NavigationLiveActivityPolicy {
     ) -> Bool {
         isRunning && !hasActivity && !startInFlight
     }
+
+    /// IDs an older cleanup task may terminate. Never includes the activity owned by a newer session.
+    static func activityIDsEligibleToEnd(
+        capturedIDs: Set<String>,
+        liveActivityIDs: Set<String>,
+        currentActivityID: String?
+    ) -> Set<String> {
+        var eligible = capturedIDs.intersection(liveActivityIDs)
+        if let currentActivityID {
+            eligible.remove(currentActivityID)
+        }
+        return eligible
+    }
+
+    /// A stale `restart()` may end previously captured IDs only while it still owns the session.
+    static func activityIDsEligibleToEndDuringRestart(
+        capturedIDs: Set<String>,
+        liveActivityIDs: Set<String>,
+        currentActivityID: String?,
+        requestToken: UUID,
+        currentToken: UUID,
+        isRunning: Bool
+    ) -> Set<String> {
+        guard shouldKeepRequestedActivity(
+            requestToken: requestToken,
+            currentToken: currentToken,
+            isRunning: isRunning
+        ) else { return [] }
+        return activityIDsEligibleToEnd(
+            capturedIDs: capturedIDs,
+            liveActivityIDs: liveActivityIDs,
+            currentActivityID: currentActivityID
+        )
+    }
+
+    /// Stale-activity cleanup is only safe while this manager is still stopped on the same token.
+    static func shouldSweepRemainingActivities(
+        endToken: UUID,
+        currentToken: UUID,
+        isRunning: Bool
+    ) -> Bool {
+        !isRunning && endToken == currentToken
+    }
 }
 
 /// Starts, updates, and ends the navigation Live Activity.
@@ -114,20 +157,24 @@ final class NavigationLiveActivityManager {
     }
 
     func end() {
-        operation = UUID()
+        let token = UUID()
+        operation = token
         isRunning = false
         startInFlight = false
         lastState = nil
         lastPublishedAt = nil
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        let current = activity
+        var capturedIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
+        if let currentID = activity?.id {
+            capturedIDs.insert(currentID)
+        }
         activity = nil
-        Task {
-            if let current {
-                await current.end(nil, dismissalPolicy: .immediate)
-            }
-            await Self.endAll()
+        Task { [weak self] in
+            await Self.endCapturedActivities(
+                ids: capturedIDs,
+                manager: self
+            )
         }
         #endif
     }
@@ -136,7 +183,21 @@ final class NavigationLiveActivityManager {
         guard !isRunning else { return }
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
-        Task { await Self.endAll() }
+        let token = operation
+        let capturedIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
+        Task { [weak self] in
+            if let self {
+                guard NavigationLiveActivityPolicy.shouldSweepRemainingActivities(
+                    endToken: token,
+                    currentToken: self.operation,
+                    isRunning: self.isRunning
+                ) else { return }
+            }
+            await Self.endCapturedActivities(
+                ids: capturedIDs,
+                manager: self
+            )
+        }
         #endif
     }
 
@@ -148,7 +209,21 @@ final class NavigationLiveActivityManager {
         transportModeTitle: String,
         state: NavigationActivityAttributes.ContentState
     ) async {
-        await Self.endAll()
+        var capturedIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
+        if let currentID = activity?.id {
+            capturedIDs.insert(currentID)
+        }
+        guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+            requestToken: token,
+            currentToken: operation,
+            isRunning: isRunning
+        ) else { return }
+        activity = nil
+        await Self.endCapturedActivitiesDuringRestart(
+            ids: capturedIDs,
+            token: token,
+            manager: self
+        )
         guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
             requestToken: token,
             currentToken: operation,
@@ -182,9 +257,76 @@ final class NavigationLiveActivityManager {
     }
 
     @available(iOS 16.2, *)
-    private static func endAll() async {
-        for activity in Activity<NavigationActivityAttributes>.activities {
-            await activity.end(nil, dismissalPolicy: .immediate)
+    private static func endCapturedActivities(
+        ids: Set<String>,
+        manager: NavigationLiveActivityManager?
+    ) async {
+        // If the manager was released, still end the IDs captured by that instance.
+        // A newer session would have created a different activity ID.
+        await endEligibleActivities(
+            capturedIDs: ids,
+            currentActivityID: { manager?.activity?.id },
+            shouldContinue: { true }
+        )
+    }
+
+    @available(iOS 16.2, *)
+    private static func endCapturedActivitiesDuringRestart(
+        ids: Set<String>,
+        token: UUID,
+        manager: NavigationLiveActivityManager
+    ) async {
+        await endEligibleActivities(
+            capturedIDs: ids,
+            currentActivityID: { manager.activity?.id },
+            shouldContinue: {
+                NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
+                    requestToken: token,
+                    currentToken: manager.operation,
+                    isRunning: manager.isRunning
+                )
+            },
+            eligibleIDs: { liveIDs, currentActivityID in
+                NavigationLiveActivityPolicy.activityIDsEligibleToEndDuringRestart(
+                    capturedIDs: ids,
+                    liveActivityIDs: liveIDs,
+                    currentActivityID: currentActivityID,
+                    requestToken: token,
+                    currentToken: manager.operation,
+                    isRunning: manager.isRunning
+                )
+            }
+        )
+    }
+
+    @available(iOS 16.2, *)
+    private static func endEligibleActivities(
+        capturedIDs: Set<String>,
+        currentActivityID: () -> String?,
+        shouldContinue: () -> Bool,
+        eligibleIDs: ((Set<String>, String?) -> Set<String>)? = nil
+    ) async {
+        guard shouldContinue() else { return }
+        let live = Activity<NavigationActivityAttributes>.activities
+        let liveIDs = Set(live.map(\.id))
+        let eligible = eligibleIDs?(liveIDs, currentActivityID())
+            ?? NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
+                capturedIDs: capturedIDs,
+                liveActivityIDs: liveIDs,
+                currentActivityID: currentActivityID()
+            )
+        for candidate in live where eligible.contains(candidate.id) {
+            guard shouldContinue() else { return }
+            let stillEligible = eligibleIDs?(
+                Set(Activity<NavigationActivityAttributes>.activities.map(\.id)),
+                currentActivityID()
+            ) ?? NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
+                capturedIDs: capturedIDs,
+                liveActivityIDs: Set(Activity<NavigationActivityAttributes>.activities.map(\.id)),
+                currentActivityID: currentActivityID()
+            )
+            guard stillEligible.contains(candidate.id) else { continue }
+            await candidate.end(nil, dismissalPolicy: .immediate)
         }
     }
     #endif

@@ -4,6 +4,33 @@ import Foundation
 /// Parses AMap Web Service JSON into app models.
 /// AMap frequently returns `[]` instead of `""` or omitted keys for empty fields.
 enum AMapRouteParser {
+    /// Prefer AMap `typecode`; fall back to the official `type` path when the code is empty.
+    static func structuredCategoryCode(typecode: Any?, type: Any?) -> String? {
+        AMapJSON.string(typecode) ?? AMapJSON.string(type)
+    }
+
+    static func suggestions(fromTips tips: [[String: Any]]) -> [SearchSuggestion] {
+        tips.enumerated().compactMap { index, tip in
+            guard let name = AMapJSON.string(tip["name"]) else { return nil }
+            let district = AMapJSON.string(tip["district"]) ?? ""
+            let address = AMapJSON.string(tip["address"]) ?? ""
+            let subtitle = [district, address].filter { !$0.isEmpty }.joined(separator: " · ")
+            let point = AMapJSON.parseLonLat(AMapJSON.string(tip["location"])).map {
+                GeoPoint(CoordinateTransform.gcj02ToWgs84($0))
+            }
+            let poiId = AMapJSON.string(tip["id"])
+            return SearchSuggestion(
+                id: poiId ?? "amap-tip-\(index)-\(name)",
+                title: name,
+                subtitle: subtitle,
+                point: point,
+                poiId: poiId,
+                category: AMapJSON.string(tip["type"]),
+                categoryCode: structuredCategoryCode(typecode: tip["typecode"], type: tip["type"])
+            )
+        }
+    }
+
     static func places(from value: Any?) -> [Place] {
         AMapJSON.dictionaries(value).compactMap { poi in
             guard let name = AMapJSON.string(poi["name"]),
@@ -22,7 +49,7 @@ enum AMapRouteParser {
                 id: id,
                 name: name,
                 category: AMapJSON.string(poi["type"]),
-                categoryCode: AMapJSON.string(poi["typecode"]),
+                categoryCode: structuredCategoryCode(typecode: poi["typecode"], type: poi["type"]),
                 address: address,
                 point: GeoPoint(wgs),
                 phone: AMapJSON.string(business?["tel"]) ?? AMapJSON.string(poi["tel"]),

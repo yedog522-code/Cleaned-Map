@@ -236,6 +236,107 @@ final class AMapRouteParserTests: XCTestCase {
         XCTAssertEqual(places[0].coordinate.latitude, wgs.latitude, accuracy: 0.000001)
         XCTAssertEqual(places[0].coordinate.longitude, wgs.longitude, accuracy: 0.000001)
     }
+
+    func testPOIParserFallsBackToTypeWhenTypecodeIsEmpty() {
+        let pois: [[String: Any]] = [
+            [
+                "id": "B0002",
+                "name": "柏悦酒店",
+                "location": "120.148000,30.242000",
+                "type": "住宿服务;宾馆酒店;五星级宾馆",
+                "typecode": [] as [Any]
+            ]
+        ]
+        let places = AMapRouteParser.places(from: pois)
+        XCTAssertEqual(places.first?.categoryCode, "住宿服务;宾馆酒店;五星级宾馆")
+        XCTAssertEqual(POIIconResolver.style(for: places[0]).kind, "hotel")
+    }
+
+    func testInputTipsPreserveTypecodeAndFallBackToType() {
+        let tips: [[String: Any]] = [
+            [
+                "id": "B0003",
+                "name": "凤起路地铁站",
+                "district": "杭州市",
+                "address": "凤起路",
+                "location": "120.160000,30.260000",
+                "type": "交通设施服务;地铁站;地铁站",
+                "typecode": "150500"
+            ],
+            [
+                "id": "B0004",
+                "name": "柏悦酒店",
+                "district": "杭州市",
+                "address": [] as [Any],
+                "type": "住宿服务;宾馆酒店;五星级宾馆",
+                "typecode": [] as [Any]
+            ]
+        ]
+        let suggestions = AMapRouteParser.suggestions(fromTips: tips)
+        XCTAssertEqual(suggestions.count, 2)
+        XCTAssertEqual(suggestions[0].categoryCode, "150500")
+        XCTAssertEqual(POIIconResolver.style(for: suggestions[0]).kind, "subway")
+        XCTAssertEqual(suggestions[1].categoryCode, "住宿服务;宾馆酒店;五星级宾馆")
+        XCTAssertEqual(POIIconResolver.style(for: suggestions[1]).kind, "hotel")
+    }
+
+    @MainActor
+    func testResolveByPoiIdCarriesSuggestionCategoryWhenDetailHasNone() async throws {
+        let suite = "maps.amap.resolve.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+        settings.setAMapKey("fixture")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PlaceDetailFixtureProtocol.self]
+        let http = URLSession(configuration: config)
+        defer { http.invalidateAndCancel() }
+        let provider = AMapWebProvider(settings: settings, session: http)
+
+        var suggestion = SearchSuggestion(
+            id: "amap-B0005",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: "B0005"
+        )
+        suggestion.category = "住宿服务;宾馆酒店;五星级宾馆"
+        suggestion.categoryCode = "100101"
+
+        let resolved = try await provider.resolve(suggestion, near: nil)
+        XCTAssertEqual(resolved.name, "柏悦酒店")
+        XCTAssertEqual(resolved.poiId, "B0005")
+        XCTAssertEqual(resolved.categoryCode, "100101")
+        XCTAssertEqual(POIIconResolver.style(for: resolved).kind, "hotel")
+    }
+
+    @MainActor
+    func testResolveByPoiIdKeepsDetailCategoryWhenPresent() async throws {
+        let suite = "maps.amap.resolve.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+        settings.setAMapKey("fixture")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PlaceDetailWithCategoryFixtureProtocol.self]
+        let http = URLSession(configuration: config)
+        defer { http.invalidateAndCancel() }
+        let provider = AMapWebProvider(settings: settings, session: http)
+
+        var suggestion = SearchSuggestion(
+            id: "amap-B0006",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: "B0006"
+        )
+        suggestion.category = "公园"
+        suggestion.categoryCode = "110101"
+
+        let resolved = try await provider.resolve(suggestion, near: nil)
+        XCTAssertEqual(resolved.categoryCode, "100101")
+        XCTAssertEqual(POIIconResolver.style(for: resolved).kind, "hotel")
+    }
 }
 
 private final class TransitFixtureProtocol: URLProtocol {
@@ -266,6 +367,50 @@ private final class TransitFixtureProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class PlaceDetailFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "restapi.amap.com",
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        guard url.path == "/v5/place/detail" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let json = #"{"status":"1","pois":[{"id":"B0005","name":"柏悦酒店","location":"120.148000,30.242000","type":[],"typecode":[]}]}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class PlaceDetailWithCategoryFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "restapi.amap.com",
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        guard url.path == "/v5/place/detail" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let json = #"{"status":"1","pois":[{"id":"B0006","name":"柏悦酒店","location":"120.148000,30.242000","type":"住宿服务;宾馆酒店;五星级宾馆","typecode":"100101"}]}"#
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)

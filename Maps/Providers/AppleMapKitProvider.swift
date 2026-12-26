@@ -118,6 +118,22 @@ final class AppleMapKitProvider: MapDataProvider {
     }
 
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
+        if suggestion.completion != nil {
+            let places = try await searchPlaces(
+                query: suggestion.title, category: nil, near: coordinate, region: nil, completion: suggestion.completion
+            )
+            if let match = POIIconResolver.matchingResolvedPlace(for: suggestion, in: places) {
+                return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+            }
+            if let first = places.first {
+                return POIIconResolver.carryingSuggestionCategory(
+                    POIIconResolver.placeWithoutBorrowedCategory(first),
+                    from: suggestion
+                )
+            }
+            throw MapDataError.noResults
+        }
+
         if let point = suggestion.point {
             let place = try? await reverseGeocode(point.coordinate)
             try Task.checkCancellation()
@@ -126,28 +142,75 @@ final class AppleMapKitProvider: MapDataProvider {
                 if place.address == nil || place.address?.isEmpty == true {
                     place.address = suggestion.subtitle
                 }
-                return place
+                return POIIconResolver.carryingSuggestionCategory(place, from: suggestion)
             }
-            return Place(
-                id: suggestion.id,
-                name: suggestion.title,
-                category: nil,
-                categoryCode: nil,
-                address: suggestion.subtitle,
-                point: point,
-                phone: nil,
-                website: nil,
-                poiId: suggestion.poiId,
-                cityCode: nil,
-                adCode: nil
+            return POIIconResolver.carryingSuggestionCategory(
+                Place(
+                    id: suggestion.id,
+                    name: suggestion.title,
+                    category: suggestion.category,
+                    categoryCode: suggestion.categoryCode,
+                    address: suggestion.subtitle,
+                    point: point,
+                    phone: nil,
+                    website: nil,
+                    poiId: suggestion.poiId,
+                    cityCode: nil,
+                    adCode: nil
+                ),
+                from: suggestion
             )
         }
 
         let places = try await searchPlaces(
             query: suggestion.title, category: nil, near: coordinate, region: nil, completion: suggestion.completion
         )
+        if let match = POIIconResolver.matchingResolvedPlace(for: suggestion, in: places) {
+            return POIIconResolver.carryingSuggestionCategory(match, from: suggestion)
+        }
         guard let first = places.first else { throw MapDataError.noResults }
-        return first
+        return POIIconResolver.carryingSuggestionCategory(
+            POIIconResolver.placeWithoutBorrowedCategory(first),
+            from: suggestion
+        )
+    }
+
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = place.name
+        request.resultTypes = .pointOfInterest
+        request.region = MKCoordinateRegion(
+            center: place.coordinate,
+            latitudinalMeters: 300,
+            longitudinalMeters: 300
+        )
+        let results = try await perform(.text(request))
+        return POIIconResolver.bestCategoryMatch(for: place, in: results)
+    }
+
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
+        if POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode) {
+            return suggestion
+        }
+        guard let completion = suggestion.completion else { return suggestion }
+        let results = try await searchPlaces(
+            query: suggestion.title,
+            category: nil,
+            near: suggestion.point?.coordinate,
+            region: nil,
+            completion: completion
+        )
+        guard let match = POIIconResolver.bestCategoryMatch(
+            forName: suggestion.title,
+            near: suggestion.point,
+            in: results
+        ) else {
+            return suggestion
+        }
+        var resolved = suggestion
+        resolved.category = match.category
+        resolved.categoryCode = match.categoryCode
+        return resolved
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {

@@ -20,6 +20,7 @@ final class MockMapProvider: MapDataProvider {
     var searchHandler: ((String) -> [Place])?
     var routeHandler: ((TransportMode) -> [PlannedRoute])?
     var reverseHandler: ((CLLocationCoordinate2D) -> Place)?
+    var suggestionCategoryHandler: ((SearchSuggestion) -> SearchSuggestion)?
     private(set) var autocompleteQueries: [String] = []
     private(set) var searchQueries: [String] = []
     private(set) var routeModes: [TransportMode] = []
@@ -54,6 +55,15 @@ final class MockMapProvider: MapDataProvider {
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
         if holdResolve { return await withCheckedContinuation { pendingResolve = $0 } }
         return Place.fromCoordinate(coordinate ?? MapSession.fallbackCoordinate, name: suggestion.title)
+    }
+
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
+        _ = place
+        return nil
+    }
+
+    func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
+        suggestionCategoryHandler?(suggestion) ?? suggestion
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
@@ -130,6 +140,61 @@ final class MapSessionCancellationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("Timed out waiting for state", file: file, line: line)
+    }
+
+    func testResolvingSuggestionKeepsFilledCategoryAfterReverseGeocode() async throws {
+        var hotel = Place.fromCoordinate(hangzhou, name: "柏悦酒店")
+        hotel.category = "酒店"
+        hotel.categoryCode = "MKPOICategoryHotel"
+        let provider = AppleMapKitProvider { _ in [hotel] }
+        var suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: GeoPoint(hangzhou),
+            poiId: nil
+        )
+        suggestion.category = "酒店"
+        suggestion.categoryCode = "MKPOICategoryHotel"
+
+        let place = try await provider.resolve(suggestion, near: hangzhou)
+        XCTAssertEqual(place.categoryCode, "MKPOICategoryHotel")
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "hotel")
+    }
+
+    func testResolvingSuggestionDoesNotBorrowAnotherPlacesCategory() async throws {
+        var cafe = Place.fromCoordinate(hangzhou, name: "星巴克咖啡")
+        cafe.category = "咖啡"
+        cafe.categoryCode = "MKPOICategoryCafe"
+        let provider = AppleMapKitProvider { _ in [cafe] }
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+
+        let place = try await provider.resolve(suggestion, near: hangzhou)
+        XCTAssertNil(place.categoryCode)
+        XCTAssertEqual(POIIconResolver.style(for: place).kind, "place")
+    }
+
+    func testSuggestionCategoryLookupDoesNotWriteCoordinateOntoSuggestion() async throws {
+        var hotel = Place.fromCoordinate(hangzhou, name: "柏悦酒店")
+        hotel.category = "酒店"
+        hotel.categoryCode = "MKPOICategoryHotel"
+        let provider = AppleMapKitProvider { _ in [hotel] }
+        let suggestion = SearchSuggestion(
+            id: "mk-complete-0",
+            title: "柏悦酒店",
+            subtitle: "杭州",
+            point: nil,
+            poiId: nil
+        )
+        let resolved = try await provider.lookupSuggestionCategory(suggestion)
+        XCTAssertNil(resolved.point)
+        XCTAssertNil(resolved.categoryCode)
     }
 
     func testParkCategoryRetriesMKErrorFiveAsNearbyText() async throws {
@@ -266,6 +331,24 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { !session.isSearching }
         XCTAssertEqual(provider.searchQueries, ["公园", "公园"])
         XCTAssertEqual(session.searchResults.first?.name, "公园")
+    }
+
+    func testMapKitSuggestionUsesResolvedProviderCategoryRatherThanName() async throws {
+        let provider = MockMapProvider()
+        provider.autocompleteHandler = { _ in
+            [SearchSuggestion(id: "mk-complete-0", title: "柏悦酒店", subtitle: "杭州", point: nil, poiId: nil)]
+        }
+        provider.suggestionCategoryHandler = { suggestion in
+            var resolved = suggestion
+            resolved.category = "酒店"
+            resolved.categoryCode = "MKPOICategoryHotel"
+            return resolved
+        }
+        let session = makeSession(provider: provider)
+        session.updateSearchText("柏悦")
+        try await waitFor { session.suggestions.first?.categoryCode == "MKPOICategoryHotel" }
+        XCTAssertEqual(POIIconResolver.style(for: session.suggestions[0]).kind, "hotel")
+        XCTAssertEqual(session.suggestions[0].title, "柏悦酒店")
     }
 
     func testClearingSearchDropsStaleAutocomplete() async throws {
