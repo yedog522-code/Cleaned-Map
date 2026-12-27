@@ -27,6 +27,61 @@ final class NavigationControlsTests: XCTestCase {
         try assertHeadingUpPuckIsBelowVisibleCenter(session)
     }
 
+    func testRevokingPermissionStopsGuidanceAndDismissesDetails() async throws {
+        let session = try await navigatingSession(mode: .walking)
+        session.showNavigationRouteDetails = true
+        session.locationService.authorization = .restricted
+        XCTAssertEqual(session.panel, .directions)
+        XCTAssertEqual(session.followMode, .none)
+        XCTAssertFalse(session.showNavigationRouteDetails)
+        XCTAssertFalse(session.locationService.isNavigating)
+        XCTAssertFalse(NavigationLiveActivityManager.shared.isRunning)
+        XCTAssertNil(session.navigationProgress)
+        XCTAssertTrue(session.routes.isEmpty)
+        XCTAssertTrue(session.routeError?.contains("允许") == true)
+        session.locationService.authorization = .authorizedWhenInUse
+        session.collapseHome()
+        session.endNavigation()
+        XCTAssertEqual(session.panel, .home)
+    }
+
+    func testReplanningDuringGuidanceStopsOnlyTheOldTrip() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        session.setNavigationPerspective(.twoD)
+        session.startNavigation()
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        session.planRoutes()
+        XCTAssertEqual(session.panel, .directions)
+        XCTAssertTrue(session.isPlanningRoute)
+        XCTAssertFalse(session.locationService.isNavigating)
+        XCTAssertFalse(NavigationLiveActivityManager.shared.isRunning)
+        XCTAssertNil(session.navigationProgress)
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        XCTAssertTrue(session.locationService.isNavigating)
+        session.collapseHome()
+        XCTAssertFalse(session.locationService.isNavigating)
+        XCTAssertFalse(NavigationLiveActivityManager.shared.isRunning)
+    }
+
+    func testBackgroundFixUpdatesProgressButDefersCameraUntilForeground() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        session.setNavigationPerspective(.twoD)
+        session.setNavigationMapOrientation(.northUp)
+        let oldCamera = session.cameraPosition
+        session.setBackgrounded(true)
+        session.locationService.accept(CLLocation(
+            coordinate: destination, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8, timestamp: Date()
+        ))
+        XCTAssertEqual(session.navigationProgress?.hasArrived, true)
+        XCTAssertEqual(oldCamera, session.cameraPosition)
+        session.setBackgrounded(false)
+        XCTAssertNotEqual(oldCamera, session.cameraPosition)
+        XCTAssertEqual(session.navigationPerspective, .twoD)
+        XCTAssertEqual(session.navigationMapOrientation, .northUp)
+        session.endNavigation()
+    }
+
     func testNavigationHeadingChoicesSwitchCameraFollow() async throws {
         let session = try await navigatingSession(mode: .driving)
         session.setNavigationMapOrientation(.northUp)
@@ -94,6 +149,53 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.locationService.courseDegrees ?? -1, 90, accuracy: 0.1)
         let heading = try XCTUnwrap(session.cameraPosition.camera?.heading)
         XCTAssertEqual(heading, 90, accuracy: 0.1)
+    }
+
+    func testCompassBurstUsesFinalHeadingWithoutRunningGPSOrLosingZoom() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        let position = session.cameraPosition
+        var camera = try XCTUnwrap(position.camera)
+        camera.distance = 1_800
+        session.updateMapCamera(camera)
+        var fixes = 0
+        session.locationService.onUpdate = { fixes += 1 }
+        for degrees in 1...90 { session.locationService.acceptHeading(Double(degrees)) }
+        XCTAssertEqual(session.cameraPosition, position)
+        try await waitFor { session.cameraPosition.camera?.heading == 90 }
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 1_800)
+        XCTAssertEqual(fixes, 0)
+    }
+
+    func testDelayedHeadingCannotOverridePanNorthUpOrStop() async throws {
+        let session = try await navigatingSession(mode: .walking)
+        session.locationService.acceptHeading(110)
+        session.userDidPanMap()
+        let panned = session.cameraPosition
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertEqual(session.cameraPosition, panned)
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 110)
+        session.locationService.acceptHeading(160)
+        session.setNavigationMapOrientation(.northUp)
+        session.locationService.acceptHeading(180)
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 0)
+        session.setNavigationMapOrientation(.compass)
+        session.locationService.acceptHeading(240)
+        session.endNavigation()
+        let stopped = session.cameraPosition
+        session.locationService.acceptHeading(260)
+        try await Task.sleep(for: .milliseconds(140))
+        XCTAssertEqual(session.cameraPosition, stopped)
+        XCTAssertNil(session.locationService.headingDegrees)
+    }
+
+    func testHeadingWrapAndInvalidSensorSamples() {
+        XCTAssertEqual(NavigationHeadingArrow.rotationDegrees(userHeading: 1, mapHeading: 359), 2)
+        XCTAssertEqual(NavigationHeadingArrow.rotationDegrees(userHeading: .infinity, mapHeading: 5), 0)
+        XCTAssertEqual(NavigationHeadingArrow.preferredHeading(compass: .infinity, course: 30), 30)
+        XCTAssertNil(NavigationHeadingArrow.preferredHeading(compass: .nan, course: .infinity))
     }
 
     func testHeadingArrowPrefersCompassThenCourse() {

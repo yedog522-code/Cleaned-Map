@@ -49,12 +49,9 @@ struct MapCanvasView: View {
             if session.panel == .navigation {
                 UserAnnotation { userLocation in
                     NavigationHeadingArrowView(
-                        heading: NavigationHeadingArrow.preferredHeading(
-                            compass: NavigationHeadingArrow.headingDegrees(from: userLocation.heading)
-                                ?? session.locationService.headingDegrees,
-                            course: userLocation.location?.course ?? session.locationService.courseDegrees
-                        ),
-                        mapHeading: session.mapCameraHeading
+                        session: session,
+                        compass: NavigationHeadingArrow.headingDegrees(from: userLocation.heading),
+                        course: userLocation.location?.course
                     )
                 }
             } else {
@@ -108,10 +105,16 @@ struct MapCanvasView: View {
 
 /// Directional navigation puck. UserAnnotation keeps MapKit's China-aligned placement.
 private struct NavigationHeadingArrowView: View {
-    var heading: CLLocationDirection?
-    var mapHeading: CLLocationDirection
+    let session: MapSession
+    let compass: CLLocationDirection?
+    let course: CLLocationDirection?
 
     var body: some View {
+        // Subscribe here so heading changes only invalidate the arrow.
+        let heading = NavigationHeadingArrow.preferredHeading(
+            compass: compass ?? session.locationService.headingDegrees,
+            course: course ?? session.locationService.courseDegrees
+        )
         Image(systemName: "location.north.fill")
             .font(.system(size: 18, weight: .bold))
             .foregroundStyle(.white)
@@ -119,7 +122,7 @@ private struct NavigationHeadingArrowView: View {
             .background(Circle().fill(MapsTheme.blue))
             .overlay(Circle().stroke(.white, lineWidth: 2))
             .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
-            .rotationEffect(.degrees(NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: mapHeading)))
+            .rotationEffect(.degrees(NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: session.mapCameraHeading)))
             .accessibilityLabel("当前位置朝向")
     }
 }
@@ -150,7 +153,7 @@ private struct RouteOverlays: MapContent, Equatable {
                         )
                         .mapOverlayLevel(level: RouteOverlayStyle.selectedOverlayLevel)
                 }
-            } else if route.mapCoordinates.count >= 2 {
+            } else if route.coordinates.count >= 2 {
                 MapPolyline(coordinates: route.mapCoordinates)
                     .stroke(
                         index == selectedRouteIndex

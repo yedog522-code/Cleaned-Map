@@ -276,6 +276,64 @@ final class LibraryStoreTests: XCTestCase {
         XCTAssertEqual(store.favorites.first?.categoryCode, "MKPOICategoryHotel")
     }
 
+    func testCancelledLookupCannotWriteOrCacheAMiss() async {
+        let store = LibraryStore(defaults: defaults)
+        store.addRecent(.fromCoordinate(.init(latitude: 30.27, longitude: 120.15), name: "广场"))
+        let task = Task {
+            await store.backfillMissingCategories { place in
+                withUnsafeCurrentTask { $0?.cancel() }
+                var old = place
+                old.categoryCode = "150500"
+                return old
+            }
+        }
+        let result = await task.value
+        XCTAssertEqual(result, .paused)
+        XCTAssertNil(store.recents.first?.categoryCode)
+        await store.backfillMissingCategories { place in
+            var current = place
+            current.categoryCode = "110101"
+            return current
+        }
+        XCTAssertEqual(store.recents.first?.categoryCode, "110101")
+    }
+
+    func testBackfillDoesNotReplaceANewerCategoryOrADifferentPlaceWithReusedID() async {
+        let store = LibraryStore(defaults: defaults)
+        let original = Place.fromCoordinate(.init(latitude: 30.27, longitude: 120.15), name: "广场")
+        store.setPlace(original, for: .home)
+        store.setPlace(original, for: .work)
+        await store.backfillMissingCategories { place in
+            var updated = place
+            updated.categoryCode = "110101"
+            store.setPlace(updated, for: .home)
+            var replacement = place
+            replacement.name = "新地点"
+            store.setPlace(replacement, for: .work)
+            var stale = place
+            stale.categoryCode = "150500"
+            return stale
+        }
+        XCTAssertEqual(store.homePlace?.categoryCode, "110101")
+        XCTAssertNil(store.workPlace?.categoryCode)
+    }
+
+    func testBackfillStopsOnRateLimitWithoutCachingTheFailure() async {
+        let store = LibraryStore(defaults: defaults)
+        store.addRecent(.fromCoordinate(.init(latitude: 30.27, longitude: 120.15)))
+        store.addRecent(.fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
+        var count = 0
+        let limited = await store.backfillMissingCategories { _ in
+            count += 1
+            throw MapDataError.throttled
+        }
+        XCTAssertEqual(limited, .paused)
+        XCTAssertEqual(count, 1)
+        let retry = await store.backfillMissingCategories { _ in count += 1; return nil }
+        XCTAssertEqual(retry, .completed)
+        XCTAssertEqual(count, 3)
+    }
+
     func testCategoryBackfillDoesNotApplyResultsAfterSourceInvalidation() async {
         var saved = Place.fromCoordinate(.init(latitude: 30.2741, longitude: 120.1551), name: "柏悦酒店")
         saved.id = "park-hyatt"

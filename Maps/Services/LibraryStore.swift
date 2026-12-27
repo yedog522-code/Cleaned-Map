@@ -17,10 +17,20 @@ final class LibraryStore {
     var schoolPlace: Place?
     var customFrequentPlaces: [FrequentPlace] = []
 
-    /// Place IDs already looked up this session, including misses with no POI category.
-    private var attemptedCategoryLookups: Set<String> = []
-    /// Session cache of successfully resolved structured category codes, keyed by place ID.
-    private var categoryLookupCache: [String: (category: String?, categoryCode: String)] = [:]
+    private struct LookupKey: Hashable {
+        let id: String
+        let name: String
+        let point: GeoPoint
+
+        init(_ place: Place) {
+            id = place.id
+            name = place.name
+            point = place.point
+        }
+    }
+
+    @ObservationIgnored private var attemptedCategoryLookups: Set<LookupKey> = []
+    @ObservationIgnored private var categoryLookupCache: [LookupKey: (category: String?, categoryCode: String)] = [:]
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -152,20 +162,32 @@ final class LibraryStore {
         categoryLookupCache.removeAll()
     }
 
+    enum CategoryBackfillResult {
+        case completed, paused
+    }
+
     /// Fetch real MapKit / AMap categories for saved places that still lack `categoryCode`.
     /// Successful lookups and definitive misses are remembered for the session.
     /// Failed or rate-limited lookups stay retryable.
+    @discardableResult
     func backfillMissingCategories(
         lookup: (Place) async throws -> Place?,
         delayNanoseconds: UInt64 = 0,
         shouldApply: () -> Bool = { true }
-    ) async {
-        let candidates = savedPlacesNeedingCategory()
+    ) async -> CategoryBackfillResult {
+        guard !Task.isCancelled, shouldApply() else { return .paused }
         var didUpdate = false
+        // Keep accepted updates even if a later lookup is cancelled.
+        defer {
+            if didUpdate {
+                persist()
+                persistFrequent()
+            }
+        }
         var didLookup = false
-        for place in candidates {
-            guard shouldApply() else { return }
-            let key = categoryLookupKey(for: place)
+        for place in savedPlacesNeedingCategory() {
+            guard !Task.isCancelled, shouldApply() else { return .paused }
+            let key = LookupKey(place)
             if let cached = categoryLookupCache[key] {
                 applyCategory(cached.category, code: cached.categoryCode, matching: place)
                 didUpdate = true
@@ -173,17 +195,18 @@ final class LibraryStore {
             }
             guard !attemptedCategoryLookups.contains(key) else { continue }
             if didLookup, delayNanoseconds > 0 {
-                try? await Task.sleep(nanoseconds: delayNanoseconds)
-                guard shouldApply() else { return }
+                do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return .paused }
+                guard !Task.isCancelled, shouldApply() else { return .paused }
             }
             didLookup = true
             let found: Place?
             do {
                 found = try await lookup(place)
             } catch {
+                if Task.isCancelled || MapDataError.shouldPauseLookups(error) { return .paused }
                 continue
             }
-            guard shouldApply() else { return }
+            guard !Task.isCancelled, shouldApply() else { return .paused }
             attemptedCategoryLookups.insert(key)
             guard let found,
                   POIIconResolver.namesMatch(found.name, place.name),
@@ -194,10 +217,7 @@ final class LibraryStore {
             applyCategory(found.category, code: code, matching: place)
             didUpdate = true
         }
-        if didUpdate, shouldApply() {
-            persist()
-            persistFrequent()
-        }
+        return .completed
     }
 
     private func savedPlacesNeedingCategory() -> [Place] {
@@ -206,39 +226,35 @@ final class LibraryStore {
         if let workPlace { places.append(workPlace) }
         if let schoolPlace { places.append(schoolPlace) }
         places.append(contentsOf: customFrequentPlaces.map(\.place))
-        var seen: Set<String> = []
+        var seen: Set<LookupKey> = []
         return places.filter { place in
             guard needsCategoryBackfill(place) else { return false }
-            return seen.insert(categoryLookupKey(for: place)).inserted
+            return seen.insert(LookupKey(place)).inserted
         }
-    }
-
-    private func categoryLookupKey(for place: Place) -> String {
-        if !place.id.isEmpty { return place.id }
-        return "\(place.name)|\(place.point.latitude)|\(place.point.longitude)"
     }
 
     private func applyCategory(_ category: String?, code: String, matching place: Place) {
+        let key = LookupKey(place)
+        func matches(_ candidate: Place) -> Bool {
+            LookupKey(candidate) == key && needsCategoryBackfill(candidate)
+        }
         func updated(_ candidate: Place) -> Place {
-            guard candidate.id == place.id || (candidate.name == place.name && candidate.point == place.point) else {
-                return candidate
-            }
             var next = candidate
             next.categoryCode = code
-            if let category, !category.isEmpty {
-                next.category = category
-            }
+            if let category, !category.isEmpty { next.category = category }
             return next
         }
-        favorites = favorites.map(updated)
-        recents = recents.map(updated)
-        homePlace = homePlace.map(updated)
-        workPlace = workPlace.map(updated)
-        schoolPlace = schoolPlace.map(updated)
-        customFrequentPlaces = customFrequentPlaces.map { item in
-            var next = item
-            next.place = updated(item.place)
-            return next
+        for index in favorites.indices where matches(favorites[index]) {
+            favorites[index] = updated(favorites[index])
+        }
+        for index in recents.indices where matches(recents[index]) {
+            recents[index] = updated(recents[index])
+        }
+        if let homePlace, matches(homePlace) { self.homePlace = updated(homePlace) }
+        if let workPlace, matches(workPlace) { self.workPlace = updated(workPlace) }
+        if let schoolPlace, matches(schoolPlace) { self.schoolPlace = updated(schoolPlace) }
+        for index in customFrequentPlaces.indices where matches(customFrequentPlaces[index].place) {
+            customFrequentPlaces[index].place = updated(customFrequentPlaces[index].place)
         }
     }
 

@@ -24,18 +24,22 @@ enum AMapJSON {
         }
     }
 
+    /// AMap distances, durations, fares and stop counts must be safe to round for display.
     static func double(_ value: Any?) -> Double? {
-        if value is NSNull { return nil }
-        if let number = value as? NSNumber { return number.doubleValue }
-        if let number = value as? Int { return Double(number) }
-        if let number = value as? Double { return number }
         if let array = value as? [Any] {
-            if array.isEmpty { return nil }
-            if array.count == 1 { return double(array[0]) }
+            return array.count == 1 ? double(array[0]) : nil
+        }
+        let number: Double
+        if let raw = value as? NSNumber {
+            guard CFGetTypeID(raw) != CFBooleanGetTypeID() else { return nil }
+            number = raw.doubleValue
+        } else if let text = string(value), let parsed = Double(text) {
+            number = parsed
+        } else {
             return nil
         }
-        if let text = string(value) { return Double(text) }
-        return nil
+        guard number.isFinite, number >= 0, number < Double(Int.max) else { return nil }
+        return number
     }
 
     static func dictionary(_ value: Any?) -> [String: Any]? {
@@ -66,8 +70,14 @@ enum AMapJSON {
 
     static func parseLonLat(_ text: String?) -> CLLocationCoordinate2D? {
         guard let text, !text.isEmpty, text != "[]" else { return nil }
-        let parts = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard parts.count >= 2, let lon = Double(parts[0]), let lat = Double(parts[1]) else { return nil }
+        let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        return coordinate(longitude: parts[0], latitude: parts[1])
+    }
+
+    private static func coordinate(longitude: Substring, latitude: Substring) -> CLLocationCoordinate2D? {
+        guard let lon = Double(longitude.trimmingCharacters(in: .whitespacesAndNewlines)), lon.isFinite,
+              let lat = Double(latitude.trimmingCharacters(in: .whitespacesAndNewlines)), lat.isFinite else { return nil }
         let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
         return CLLocationCoordinate2DIsValid(coordinate) ? coordinate : nil
     }
@@ -77,17 +87,11 @@ enum AMapJSON {
         if text.contains(";") {
             return text.split(separator: ";").compactMap { parseLonLat(String($0)) }
         }
-        let numbers = text.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-        var coords: [CLLocationCoordinate2D] = []
-        var index = 0
-        while index + 1 < numbers.count {
-            let coordinate = CLLocationCoordinate2D(latitude: numbers[index + 1], longitude: numbers[index])
-            if CLLocationCoordinate2DIsValid(coordinate) {
-                coords.append(coordinate)
-            }
-            index += 2
+        // Validate pairs together. Dropping a single malformed number shifts every later pair.
+        let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+        return stride(from: 0, to: parts.count - 1, by: 2).compactMap { index in
+            coordinate(longitude: parts[index], latitude: parts[index + 1])
         }
-        return coords
     }
 
     static func lonLatString(_ coordinate: CLLocationCoordinate2D) -> String {
@@ -100,23 +104,33 @@ enum AMapJSON {
         return false
     }
 
-    static func infoMessage(_ json: [String: Any]) -> String {
-        let info = string(json["info"]) ?? "高德服务请求失败"
-        switch info {
+    static func serviceError(_ json: [String: Any]) -> MapDataError {
+        // AMap may omit info. Its Web Service table also defines 10015 as a per-server QPS limit.
+        switch string(json["info"]) ?? string(json["infocode"]) {
         case "INVALID_USER_KEY":
-            return "高德 Key 无效，请检查是否为 Web 服务类型的 API Key。"
+            return .amap("高德 Key 无效，请检查是否为 Web 服务类型的 API Key。")
         case "USER_KEY_RECYCLED":
-            return "高德 Key 已被回收，请重新申请。"
-        case "DAILY_QUERY_OVER_LIMIT":
-            return "高德 Key 今日调用量已达上限。"
-        case "ACCESS_TOO_FREQUENT":
-            return "高德接口请求过于频繁，请稍后再试。"
+            return .amap("高德 Key 已被回收，请重新申请。")
+        case "DAILY_QUERY_OVER_LIMIT", "10003":
+            return .amapRateLimited("高德 Key 今日调用量已达上限。")
+        case "USER_DAILY_QUERY_OVER_LIMIT", "10044":
+            return .amapRateLimited("高德账号今日调用量已达上限。")
+        case "ABROAD_DAILY_QUERY_OVER_LIMIT", "10029", "USER_ABROAD_DAILY_QUERY_OVER_LIMIT", "10045":
+            return .amapRateLimited("高德海外服务调用量已达上限。")
+        case "IP_QUERY_OVER_LIMIT", "10010":
+            return .amapRateLimited("当前 IP 的高德访问量已达上限。")
+        case "ACCESS_TOO_FREQUENT", "10004",
+             "QPS_HAS_EXCEEDED_THE_LIMIT", "10014", "GATEWAY_TIMEOUT", "10015",
+             "CQPS_HAS_EXCEEDED_THE_LIMIT", "10019",
+             "CKQPS_HAS_EXCEEDED_THE_LIMIT", "10020",
+             "CUQPS_HAS_EXCEEDED_THE_LIMIT", "10021":
+            return .amapRateLimited("高德接口请求过于频繁，请稍后再试。")
         case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
-            return "高德数字签名校验失败。"
+            return .amap("高德数字签名校验失败。")
         case "SERVICE_NOT_AVAILABLE":
-            return "高德服务暂不可用。"
+            return .amap("高德服务暂不可用。")
         default:
-            return "高德服务暂时无法完成请求，请稍后重试。"
+            return .amap("高德服务暂时无法完成请求，请稍后重试。")
         }
     }
 }

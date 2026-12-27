@@ -98,7 +98,7 @@ enum AMapRouteParser {
                     id: "amap-\(mode.rawValue)-\(index)-\(offset)",
                     instruction: instruction,
                     distanceMeters: distance,
-                    point: polyline.last ?? polyline.first,
+                    point: polyline.last,
                     symbolName: symbol(for: instruction, mode: mode)
                 )
             )
@@ -163,7 +163,8 @@ enum AMapRouteParser {
                             id: "amap-transit-\(index)-walk-\(offset)",
                             instruction: "步行 \(MapsFormatters.distance(distance))",
                             distanceMeters: distance,
-                            point: walkPoints.first ?? coordinates.last,
+                            // NavigationEngine treats the point as the end of this leg.
+                            point: walkPoints.count >= 2 ? walkPoints.last : nil,
                             symbolName: "figure.walk"
                         )
                     )
@@ -288,7 +289,7 @@ enum AMapRouteParser {
                 id: "amap-transit-\(index)-ride-\(offset)-\(fallbackName)",
                 instruction: via.isEmpty ? "乘坐 \(name)" : "乘坐 \(name)（\(via)）",
                 distanceMeters: AMapJSON.double(line["distance"]) ?? 0,
-                point: linePoints.first,
+                point: linePoints.count >= 2 ? linePoints.last : nil,
                 symbolName: isSubway ? "tram.fill" : symbolName,
                 lineName: name
             )

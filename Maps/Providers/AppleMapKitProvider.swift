@@ -106,7 +106,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 }
                 failure = MapDataError.searchFailure(error)
                 if case .throttled = failure { break }
-                if (error as? URLError)?.code == .notConnectedToInternet { break }
+                if MapDataError.isOffline(error) { break }
             }
         }
         throw failure
@@ -193,13 +193,10 @@ final class AppleMapKitProvider: MapDataProvider {
             return suggestion
         }
         guard let completion = suggestion.completion else { return suggestion }
-        let results = try await searchPlaces(
-            query: suggestion.title,
-            category: nil,
-            near: suggestion.point?.coordinate,
-            region: nil,
-            completion: completion
-        )
+        // A badge lookup must not expand into multiple global text searches.
+        try Task.checkCancellation()
+        let results = try await perform(.text(MKLocalSearch.Request(completion: completion)))
+        try Task.checkCancellation()
         guard let match = POIIconResolver.bestCategoryMatch(
             forName: suggestion.title,
             near: suggestion.point,
@@ -308,6 +305,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if MapDataError.isOffline(error) { throw error }
             }
         }
         return try await requestRoutes(
@@ -349,6 +347,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
+                if MapDataError.isOffline(error) { throw error }
             }
         }
         return try await requestETA(
@@ -452,7 +451,7 @@ final class AppleMapKitProvider: MapDataProvider {
         }
         let name = route.name.isEmpty ? "路线 \(index + 1)" : route.name
         return PlannedRoute(
-            id: "mk-route-\(index)-\(Int(route.distance))",
+            id: "mk-route-\(index)-\(Int(exactly: route.distance.rounded(.towardZero)) ?? 0)",
             name: name,
             distanceMeters: route.distance,
             durationSeconds: route.expectedTravelTime,
@@ -542,6 +541,7 @@ enum MapKitDirectionsOrigin {
 private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchCompleterDelegate {
     private let completer = MKLocalSearchCompleter()
     private var continuation: CheckedContinuation<[SearchSuggestion], Error>?
+    private var timeout: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -556,7 +556,15 @@ private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchComp
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 self.continuation = continuation
+                timeout = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    self?.finish(.failure(URLError(.timedOut)))
+                }
                 completer.queryFragment = query
             }
         } onCancel: {
@@ -587,6 +595,8 @@ private final class CompleterBridge: NSObject, @preconcurrency MKLocalSearchComp
     private func finish(_ result: Result<[SearchSuggestion], Error>) {
         guard let continuation else { return }
         self.continuation = nil
+        timeout?.cancel()
+        timeout = nil
         completer.delegate = nil
         completer.cancel()
         continuation.resume(with: result)

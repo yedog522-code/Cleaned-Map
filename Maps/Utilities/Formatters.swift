@@ -3,6 +3,7 @@ import Foundation
 
 enum MapsFormatters {
     static func distance(_ meters: CLLocationDistance) -> String {
+        guard meters.isFinite, meters >= 0, meters < Double(Int.max) else { return "—" }
         if meters < 1000 {
             return "\(Int(meters.rounded())) 米"
         }
@@ -14,7 +15,7 @@ enum MapsFormatters {
     }
 
     static func duration(_ seconds: TimeInterval) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard let total = Int(exactly: seconds.rounded()), total >= 0 else { return "—" }
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         if hours > 0 && minutes > 0 {
@@ -34,9 +35,6 @@ enum MapsFormatters {
     }
 
     static func clock(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "HH:mm"
-        return formatter.string(from: date)
+        NavigationLiveActivityFormatting.etaClock(0, now: date)
     }
 }

@@ -13,6 +13,9 @@ final class MockMapProvider: MapDataProvider {
     var autocompleteError: Error?
     var searchError: Error?
     var routeError: Error?
+    var holdRoute = false
+    var pendingRoute: CheckedContinuation<[PlannedRoute], Error>?
+    private(set) var heldRouteReturned = false
     var holdResolve = false
     var pendingResolve: CheckedContinuation<Place, Never>?
     private(set) var centers: [GeoPoint] = []
@@ -20,7 +23,12 @@ final class MockMapProvider: MapDataProvider {
     var searchHandler: ((String) -> [Place])?
     var routeHandler: ((TransportMode) -> [PlannedRoute])?
     var reverseHandler: ((CLLocationCoordinate2D) -> Place)?
+    var savedCategoryHandler: ((Place) throws -> Place?)?
     var suggestionCategoryHandler: ((SearchSuggestion) -> SearchSuggestion)?
+    var holdSuggestionCategory = false
+    var pendingCategory: CheckedContinuation<SearchSuggestion, Never>?
+    private(set) var categoryRequests = 0
+    private(set) var categoryCancelled = false
     private(set) var autocompleteQueries: [String] = []
     private(set) var searchQueries: [String] = []
     private(set) var routeModes: [TransportMode] = []
@@ -58,12 +66,16 @@ final class MockMapProvider: MapDataProvider {
     }
 
     func lookupStructuredCategory(for place: Place) async throws -> Place? {
-        _ = place
-        return nil
+        try savedCategoryHandler?(place)
     }
 
     func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
-        suggestionCategoryHandler?(suggestion) ?? suggestion
+        categoryRequests += 1
+        if holdSuggestionCategory {
+            defer { categoryCancelled = Task.isCancelled }
+            return await withCheckedContinuation { pendingCategory = $0 }
+        }
+        return suggestionCategoryHandler?(suggestion) ?? suggestion
     }
 
     func reverseGeocode(_ coordinate: CLLocationCoordinate2D) async throws -> Place {
@@ -76,6 +88,10 @@ final class MockMapProvider: MapDataProvider {
 
     func routes(from origin: CLLocationCoordinate2D, to destination: Place, mode: TransportMode) async throws -> [PlannedRoute] {
         routeModes.append(mode)
+        if holdRoute {
+            defer { heldRouteReturned = true }
+            return try await withCheckedThrowingContinuation { pendingRoute = $0 }
+        }
         if let routeError { throw routeError }
         if routeDelay > 0 {
             try await Task.sleep(nanoseconds: routeDelay)
@@ -140,6 +156,48 @@ final class MapSessionCancellationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("Timed out waiting for state", file: file, line: line)
+    }
+
+    func testPausedBackfillDropsQueuedRerunButAllowsLaterRetry() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let park = Place.fromCoordinate(hangzhou, name: "公园")
+        let station = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "车站")
+        var requests: [String] = []
+        provider.savedCategoryHandler = { [weak session] place in
+            requests.append(place.id)
+            if requests.count == 1 { session?.toggleFavorite(station) }
+            throw MapDataError.amapRateLimited("请求过于频繁")
+        }
+        session.toggleFavorite(park)
+        try await waitFor { !requests.isEmpty }
+        XCTAssertEqual(requests, [park.id])
+
+        provider.savedCategoryHandler = { place in
+            requests.append(place.id)
+            var found = place
+            found.categoryCode = "110101"
+            return found
+        }
+        session.toggleFavorite(station) // Removing the station schedules a fresh pass for the park.
+        try await waitFor { session.library.favorites.first?.categoryCode == "110101" }
+        XCTAssertEqual(requests, [park.id, park.id])
+    }
+
+    func testCompletedBackfillProcessesPlaceSavedDuringLookup() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let park = Place.fromCoordinate(hangzhou, name: "公园")
+        let station = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "车站")
+        var requests: [String] = []
+        provider.savedCategoryHandler = { [weak session] place in
+            requests.append(place.id)
+            if requests.count == 1 { session?.toggleFavorite(station) }
+            return nil
+        }
+        session.toggleFavorite(park)
+        try await waitFor { requests.count >= 2 }
+        XCTAssertEqual(requests, [park.id, station.id])
     }
 
     func testResolvingSuggestionKeepsFilledCategoryAfterReverseGeocode() async throws {
@@ -349,6 +407,57 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { session.suggestions.first?.categoryCode == "MKPOICategoryHotel" }
         XCTAssertEqual(POIIconResolver.style(for: session.suggestions[0]).kind, "hotel")
         XCTAssertEqual(session.suggestions[0].title, "柏悦酒店")
+    }
+
+    func testDebounceCoalescesTypingAndWhitespaceOnlyEdits() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        for text in ["西", "西湖", " 西湖 "] { session.updateSearchText(text) }
+        try await waitFor { !session.isCompleting }
+        session.updateSearchText("西湖 ")
+        XCTAssertFalse(session.isCompleting)
+        XCTAssertEqual(provider.autocompleteQueries, ["西湖"])
+        XCTAssertEqual(session.searchText, "西湖 ")
+        XCTAssertEqual(session.suggestions.first?.title, "西湖")
+        session.collapseHome()
+    }
+
+    func testStaleCategoryCannotPopulateNextFragmentOrCache() async throws {
+        let provider = MockMapProvider()
+        let suggestion = SearchSuggestion(id: "1", title: "西湖", subtitle: "杭州", point: nil, poiId: nil)
+        provider.autocompleteHandler = { _ in [suggestion] }
+        provider.holdSuggestionCategory = true
+        let session = makeSession(provider: provider)
+        session.updateSearchText("西")
+        try await waitFor { provider.pendingCategory != nil }
+        session.updateSearchText("西湖")
+        provider.holdSuggestionCategory = false
+        var old = suggestion
+        old.categoryCode = "MKPOICategoryPark"
+        provider.pendingCategory?.resume(returning: old)
+        try await waitFor { provider.categoryCancelled && !session.isCompleting }
+        XCTAssertEqual(session.suggestions, [suggestion])
+        XCTAssertEqual(POIIconResolver.style(for: try XCTUnwrap(session.suggestions.first)).symbolName, "mappin")
+        session.collapseHome()
+    }
+
+    func testSameTextDifferentPOIsDoNotShareCategories() async throws {
+        let provider = MockMapProvider()
+        provider.autocompleteHandler = { id in
+            [SearchSuggestion(id: id, title: "广场", subtitle: "杭州", point: nil, poiId: id)]
+        }
+        provider.suggestionCategoryHandler = {
+            var result = $0
+            if result.poiId == "a" { result.categoryCode = "110101" }
+            return result
+        }
+        let session = makeSession(provider: provider)
+        session.updateSearchText("a")
+        try await waitFor { session.suggestions.first?.categoryCode == "110101" }
+        session.updateSearchText("b")
+        try await waitFor { provider.categoryRequests == 2 }
+        XCTAssertNil(session.suggestions.first?.categoryCode)
+        session.collapseHome()
     }
 
     func testClearingSearchDropsStaleAutocomplete() async throws {
@@ -572,6 +681,30 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertNil(session.bannerMessage)
     }
 
+    func testPermissionLossCancelsPlanningAndGrantWaitsForANewFix() async throws {
+        let provider = MockMapProvider()
+        provider.holdRoute = true
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(hangzhou))
+        try await waitFor { provider.pendingRoute != nil }
+        session.locationService.authorization = .denied
+        XCTAssertNil(session.locationService.coordinate)
+        XCTAssertFalse(session.isPlanningRoute)
+        XCTAssertTrue(session.routeError?.contains("允许") == true)
+        provider.pendingRoute?.resume(throwing: MapDataError.noResults)
+        try await waitFor { provider.heldRouteReturned }
+        XCTAssertTrue(session.routeError?.contains("允许") == true)
+        provider.holdRoute = false
+        session.locationService.authorization = .authorizedWhenInUse
+        XCTAssertEqual(provider.routeModes.count, 1)
+        session.locationService.onFixFailure?()
+        XCTAssertTrue(session.routeError?.contains("定位信号") == true)
+        session.locationService.accept(Self.fix(hangzhou))
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(provider.routeModes.count, 2)
+        XCTAssertNil(session.routeError)
+    }
+
     func testActiveNavigationUpdatesGuidanceFromLocationFixes() async throws {
         let start = hangzhou
         let mid = CLLocationCoordinate2D(latitude: 30.2781, longitude: 120.1551)
@@ -657,6 +790,60 @@ final class MapSessionCancellationTests: XCTestCase {
         try await waitFor { !session.isPlanningRoute && session.routes.count == 2 }
         XCTAssertEqual(session.selectedRouteIndex, 1)
         XCTAssertEqual(session.selectedRoute?.id, "route-b")
+    }
+
+    func testLateFallbackFailureCannotFinishANewerRouteOrReopenClosedDirections() async throws {
+        for close in [false, true] {
+            let apple = MockMapProvider()
+            let amap = MockMapProvider()
+            let session = makeSession(provider: apple, transit: amap)
+            session.setAMapKey("fixture")
+            apple.routeError = MapDataError.noResults
+            amap.holdRoute = true
+            session.startDirections(to: .fromCoordinate(hangzhou))
+            try await waitFor { amap.pendingRoute != nil }
+            let fallback = try XCTUnwrap(amap.pendingRoute)
+            if close {
+                session.collapseHome()
+            } else {
+                apple.routeError = nil
+                apple.holdRoute = true
+                session.transportMode = .walking
+                try await waitFor { apple.pendingRoute != nil }
+            }
+            fallback.resume(throwing: MapDataError.amap("过期错误"))
+            try await waitFor { amap.heldRouteReturned }
+            XCTAssertNil(session.routeError)
+            XCTAssertEqual(session.panel, close ? .home : .directions)
+            XCTAssertEqual(session.isPlanningRoute, !close)
+            apple.pendingRoute?.resume(returning: [])
+            session.collapseHome()
+        }
+    }
+
+    func testOfflineMapKitFailureSkipsFallbackAndKeepsNetworkMessage() async throws {
+        let apple = MockMapProvider()
+        let amap = MockMapProvider()
+        let session = makeSession(provider: apple, transit: amap)
+        session.setAMapKey("fixture")
+        apple.routeError = NSError(domain: MKErrorDomain, code: 5, userInfo: [
+            NSUnderlyingErrorKey: URLError(.notConnectedToInternet)
+        ])
+        session.startDirections(to: .fromCoordinate(hangzhou))
+        try await waitFor { !session.isPlanningRoute }
+        XCTAssertTrue(amap.routeModes.isEmpty)
+        XCTAssertTrue(session.routeError?.contains("网络") == true)
+    }
+
+    func testRouteErrorsReferToTheFailedServiceAndOperation() {
+        func message(_ error: Error, _ source: MapDataSource, _ mode: TransportMode) -> String {
+            MapSession.routeFailureMessage(error: error, origin: hangzhou, mode: mode,
+                                           dataSource: source, hasAMapKey: false)
+        }
+        XCTAssertTrue(message(URLError(.timedOut), .appleMapKit, .transit).contains("网络"))
+        XCTAssertTrue(message(MapDataError.missingAMapKey, .amap, .transit).contains("高德 Web 服务"))
+        XCTAssertTrue(message(MapDataError.noResults, .amap, .walking).contains("高德未找到可用路线"))
+        XCTAssertTrue(message(MapDataError.noResults, .appleMapKit, .driving).contains("Apple 地图未找到可用路线"))
     }
 
     func testChinaMapKitNetworkFailureDoesNotAskForAMapKey() {

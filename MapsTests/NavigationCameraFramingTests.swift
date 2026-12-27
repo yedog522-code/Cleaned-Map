@@ -10,6 +10,15 @@ final class NavigationCameraFramingTests: XCTestCase {
     private let topInset: CGFloat = 160
     private let bottomInset: CGFloat = 140
 
+    func testManualZoomLimitsAndInvalidDistances() {
+        XCTAssertEqual(NavigationCameraFraming.clampedDistance(120), 250)
+        XCTAssertEqual(NavigationCameraFraming.clampedDistance(4_500), 4_000)
+        XCTAssertEqual(NavigationCameraFraming.clampedDistance(1_600), 1_600)
+        for value in [Double.nan, .infinity, 0, -1] {
+            XCTAssertEqual(NavigationCameraFraming.clampedDistance(value), 900)
+        }
+    }
+
     func testHeadingUpPlacesArrowInLowerThirdOfVisibleMap() {
         let bounds = NavigationCameraFraming.visibleBounds(
             mapHeight: mapHeight,

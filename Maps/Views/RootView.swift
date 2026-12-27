@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @State private var session = MapSession()
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("maps.uiStyle") private var storedUIStyle = UIStyle.liquidGlass27.rawValue
 
     var body: some View {
@@ -85,6 +86,10 @@ struct RootView: View {
         .onAppear {
             session.onAppear()
             syncStyleFromStorage()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { session.setBackgrounded(true) }
+            if phase == .active { session.setBackgrounded(false) }
         }
         .onChange(of: session.settings.uiStyle) { _, style in
             storedUIStyle = style.rawValue

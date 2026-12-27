@@ -72,14 +72,60 @@ enum NavigationLiveActivityPolicy {
     }
 }
 
+/// One publisher per ActivityKit ID. While a write is suspended only the latest fix is needed.
+@MainActor
+final class NavigationActivityUpdates {
+    typealias State = NavigationActivityAttributes.ContentState
+    private let publish: @MainActor (State) async -> Void
+    private var lastState: State
+    private var lastPublishedAt = Date()
+    private var pending: State?
+    private var task: Task<Void, Never>?
+
+    init(initial: State, publish: @escaping @MainActor (State) async -> Void) {
+        lastState = initial
+        self.publish = publish
+    }
+
+    func submit(_ state: State) {
+        if task != nil {
+            pending = state
+            return
+        }
+        let now = Date()
+        guard NavigationLiveActivityThrottle.shouldPublish(
+            previous: lastState, next: state, lastPublishedAt: lastPublishedAt, now: now
+        ) else { return }
+        lastState = state
+        lastPublishedAt = now
+        task = Task { [weak self, publish] in
+            guard !Task.isCancelled else { return }
+            await publish(state)
+            guard !Task.isCancelled, let self else { return }
+            self.task = nil
+            if let latest = self.pending {
+                self.pending = nil
+                self.submit(latest)
+            }
+        }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        pending = nil
+    }
+}
+
 /// Starts, updates, and ends the navigation Live Activity.
 /// Safe when Live Activities are unsupported, disabled, or ActivityKit throws.
 @MainActor
 final class NavigationLiveActivityManager {
     static let shared = NavigationLiveActivityManager()
 
-    private var lastState: NavigationActivityAttributes.ContentState?
-    private var lastPublishedAt: Date?
+    private var updates: NavigationActivityUpdates?
+    private(set) var pendingStartState: NavigationActivityAttributes.ContentState?
+    private var lastStartAttempt = Date.distantPast
     private(set) var isRunning = false
     private(set) var startInFlight = false
     private var operation = UUID()
@@ -95,8 +141,10 @@ final class NavigationLiveActivityManager {
     ) {
         let token = UUID()
         operation = token
-        lastState = state
-        lastPublishedAt = Date()
+        updates?.cancel()
+        updates = nil
+        pendingStartState = state
+        lastStartAttempt = Date()
         isRunning = true
         startInFlight = true
 
@@ -109,10 +157,10 @@ final class NavigationLiveActivityManager {
             await self?.restart(
                 token: token,
                 destinationName: destinationName,
-                transportModeTitle: transportModeTitle,
-                state: state
+                transportModeTitle: transportModeTitle
             )
             guard let self, self.operation == token else { return }
+            self.pendingStartState = nil
             self.startInFlight = false
         }
         #else
@@ -126,32 +174,22 @@ final class NavigationLiveActivityManager {
         state: NavigationActivityAttributes.ContentState
     ) {
         guard isRunning else { return }
-        let now = Date()
-        guard NavigationLiveActivityThrottle.shouldPublish(
-            previous: lastState,
-            next: state,
-            lastPublishedAt: lastPublishedAt,
-            now: now
-        ) else { return }
-        lastState = state
-        lastPublishedAt = now
-
-        #if canImport(ActivityKit)
-        guard #available(iOS 16.2, *) else { return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let content = ActivityContent(
-            state: state,
-            staleDate: NavigationLiveActivityPolicy.staleDate(from: now)
-        )
-        if let activity {
-            Task { await activity.update(content) }
+        if let updates {
+            updates.submit(state)
             return
         }
-        guard NavigationLiveActivityPolicy.shouldRestartFromUpdate(
-            isRunning: isRunning,
-            hasActivity: activity != nil,
-            startInFlight: startInFlight
-        ) else { return }
+        if startInFlight {
+            pendingStartState = state
+            return
+        }
+        #if canImport(ActivityKit)
+        guard #available(iOS 16.2, *),
+              NavigationLiveActivityPolicy.shouldRestartFromUpdate(
+                  isRunning: isRunning, hasActivity: activity != nil, startInFlight: startInFlight
+              ), Date().timeIntervalSince(lastStartAttempt) >= 15 else { return }
+        // Do not poll ActivityKit on every fix while disabled or after a failed request.
+        lastStartAttempt = Date()
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         start(destinationName: destinationName, transportModeTitle: transportModeTitle, state: state)
         #endif
     }
@@ -161,8 +199,9 @@ final class NavigationLiveActivityManager {
         operation = token
         isRunning = false
         startInFlight = false
-        lastState = nil
-        lastPublishedAt = nil
+        pendingStartState = nil
+        updates?.cancel()
+        updates = nil
         #if canImport(ActivityKit)
         guard #available(iOS 16.2, *) else { return }
         var capturedIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
@@ -206,8 +245,7 @@ final class NavigationLiveActivityManager {
     private func restart(
         token: UUID,
         destinationName: String,
-        transportModeTitle: String,
-        state: NavigationActivityAttributes.ContentState
+        transportModeTitle: String
     ) async {
         var capturedIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
         if let currentID = activity?.id {
@@ -219,17 +257,13 @@ final class NavigationLiveActivityManager {
             isRunning: isRunning
         ) else { return }
         activity = nil
-        await Self.endCapturedActivitiesDuringRestart(
-            ids: capturedIDs,
-            token: token,
-            manager: self
-        )
+        await Self.endCapturedActivities(ids: capturedIDs, manager: self, restartToken: token)
         guard NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
             requestToken: token,
             currentToken: operation,
             isRunning: isRunning
         ) else { return }
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        guard let state = pendingStartState, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let attributes = NavigationActivityAttributes(
             destinationName: destinationName,
             transportModeTitle: transportModeTitle
@@ -249,6 +283,10 @@ final class NavigationLiveActivityManager {
                 return
             }
             activity = requested
+            updates = NavigationActivityUpdates(initial: state) { [requested] next in
+                guard requested.activityState == .active || requested.activityState == .stale else { return }
+                await requested.update(ActivityContent(state: next, staleDate: NavigationLiveActivityPolicy.staleDate()))
+            }
         } catch {
             if operation == token {
                 activity = nil
@@ -259,73 +297,25 @@ final class NavigationLiveActivityManager {
     @available(iOS 16.2, *)
     private static func endCapturedActivities(
         ids: Set<String>,
-        manager: NavigationLiveActivityManager?
+        manager: NavigationLiveActivityManager?,
+        restartToken: UUID? = nil
     ) async {
-        // If the manager was released, still end the IDs captured by that instance.
-        // A newer session would have created a different activity ID.
-        await endEligibleActivities(
-            capturedIDs: ids,
-            currentActivityID: { manager?.activity?.id },
-            shouldContinue: { true }
-        )
-    }
-
-    @available(iOS 16.2, *)
-    private static func endCapturedActivitiesDuringRestart(
-        ids: Set<String>,
-        token: UUID,
-        manager: NavigationLiveActivityManager
-    ) async {
-        await endEligibleActivities(
-            capturedIDs: ids,
-            currentActivityID: { manager.activity?.id },
-            shouldContinue: {
-                NavigationLiveActivityPolicy.shouldKeepRequestedActivity(
-                    requestToken: token,
-                    currentToken: manager.operation,
-                    isRunning: manager.isRunning
+        guard !ids.isEmpty else { return }
+        // Recheck ownership after each suspension. A newer trip owns a different ID.
+        for candidate in Activity<NavigationActivityAttributes>.activities where ids.contains(candidate.id) {
+            let liveIDs = Set(Activity<NavigationActivityAttributes>.activities.map(\.id))
+            let eligible: Set<String>
+            if let restartToken, let manager {
+                eligible = NavigationLiveActivityPolicy.activityIDsEligibleToEndDuringRestart(
+                    capturedIDs: ids, liveActivityIDs: liveIDs, currentActivityID: manager.activity?.id,
+                    requestToken: restartToken, currentToken: manager.operation, isRunning: manager.isRunning
                 )
-            },
-            eligibleIDs: { liveIDs, currentActivityID in
-                NavigationLiveActivityPolicy.activityIDsEligibleToEndDuringRestart(
-                    capturedIDs: ids,
-                    liveActivityIDs: liveIDs,
-                    currentActivityID: currentActivityID,
-                    requestToken: token,
-                    currentToken: manager.operation,
-                    isRunning: manager.isRunning
+            } else {
+                eligible = NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
+                    capturedIDs: ids, liveActivityIDs: liveIDs, currentActivityID: manager?.activity?.id
                 )
             }
-        )
-    }
-
-    @available(iOS 16.2, *)
-    private static func endEligibleActivities(
-        capturedIDs: Set<String>,
-        currentActivityID: () -> String?,
-        shouldContinue: () -> Bool,
-        eligibleIDs: ((Set<String>, String?) -> Set<String>)? = nil
-    ) async {
-        guard shouldContinue() else { return }
-        let live = Activity<NavigationActivityAttributes>.activities
-        let liveIDs = Set(live.map(\.id))
-        let eligible = eligibleIDs?(liveIDs, currentActivityID())
-            ?? NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
-                capturedIDs: capturedIDs,
-                liveActivityIDs: liveIDs,
-                currentActivityID: currentActivityID()
-            )
-        for candidate in live where eligible.contains(candidate.id) {
-            guard shouldContinue() else { return }
-            let stillEligible = eligibleIDs?(
-                Set(Activity<NavigationActivityAttributes>.activities.map(\.id)),
-                currentActivityID()
-            ) ?? NavigationLiveActivityPolicy.activityIDsEligibleToEnd(
-                capturedIDs: capturedIDs,
-                liveActivityIDs: Set(Activity<NavigationActivityAttributes>.activities.map(\.id)),
-                currentActivityID: currentActivityID()
-            )
-            guard stillEligible.contains(candidate.id) else { continue }
+            guard eligible.contains(candidate.id) else { continue }
             await candidate.end(nil, dismissalPolicy: .immediate)
         }
     }

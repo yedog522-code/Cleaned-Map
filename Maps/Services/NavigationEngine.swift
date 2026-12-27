@@ -14,27 +14,44 @@ struct NavigationProgress: Equatable {
 /// Core Location reports WGS-84. In mainland China, MapKit route geometry is GCJ-02,
 /// while AMap routes in this app are stored as WGS-84. The matcher aligns the fix to
 /// the route before measuring progress so a ~500 m datum shift cannot freeze guidance.
-enum NavigationEngine {
+struct NavigationEngine {
     static let arrivalDistanceMeters: CLLocationDistance = 35
     static let maneuverAdvanceMeters: CLLocationDistance = 28
     static let datumSwitchRawOffRouteMeters: CLLocationDistance = 120
     static let datumSwitchAlignedOnRouteMeters: CLLocationDistance = 90
+
+    private let route: PlannedRoute
+    private let geometry: [GeoPoint]
+    private let segmentLengths: [Double]
+    private let ends: [Double]
+
+    init(route: PlannedRoute) {
+        self.route = route
+        let points = Self.routeGeometry(route)
+        geometry = points
+        let lengths = zip(points, points.dropFirst()).map { $0.distance(to: $1) }
+        segmentLengths = lengths
+        ends = Self.stepEndDistances(route: route, geometry: points, segmentLengths: lengths)
+    }
 
     static func progress(
         along route: PlannedRoute,
         from user: CLLocationCoordinate2D,
         previousStepIndex: Int
     ) -> NavigationProgress {
-        let geometry = routeGeometry(route)
-        guard geometry.count >= 2, CLLocationCoordinate2DIsValid(user) else {
-            return fallbackProgress(route: route, user: user, previousStepIndex: previousStepIndex)
-        }
+        NavigationEngine(route: route).progress(from: user, previousStepIndex: previousStepIndex)
+    }
 
-        let aligned = alignedUserCoordinate(user, route: geometry)
-        let snap = snap(aligned, onto: geometry)
-        let ends = stepEndDistances(route: route, geometry: geometry, routeLength: snap.routeLength)
+    func progress(from user: CLLocationCoordinate2D, previousStepIndex: Int) -> NavigationProgress {
+        guard geometry.count >= 2, CLLocationCoordinate2DIsValid(user) else {
+            return Self.fallbackProgress(route: route, user: user, previousStepIndex: previousStepIndex)
+        }
+        let (aligned, snap) = alignedSnap(user)
+        guard snap.routeLength > 0 else {
+            return Self.fallbackProgress(route: route, user: user, previousStepIndex: previousStepIndex)
+        }
         let lastIndex = max(route.steps.count - 1, 0)
-        var stepIndex = currentStepIndex(along: snap.distanceAlong, ends: ends, lastIndex: lastIndex)
+        var stepIndex = Self.currentStepIndex(along: snap.distanceAlong, ends: ends, lastIndex: lastIndex)
         if route.steps.indices.contains(previousStepIndex) {
             stepIndex = max(stepIndex, previousStepIndex)
         }
@@ -43,13 +60,13 @@ enum NavigationEngine {
         let remaining = max(0, snap.routeLength - snap.distanceAlong)
         let destination = geometry.last?.coordinate ?? aligned
         let distanceToDestination = GeoPoint(aligned).distance(to: GeoPoint(destination))
-        let arrived = remaining <= arrivalDistanceMeters
-            || (distanceToDestination <= arrivalDistanceMeters && snap.distanceAlong >= snap.routeLength * 0.8)
+        let arrived = remaining <= Self.arrivalDistanceMeters
+            || (distanceToDestination <= Self.arrivalDistanceMeters && snap.distanceAlong >= snap.routeLength * 0.8)
 
         let maneuverEnd = ends.indices.contains(stepIndex) ? ends[stepIndex] : snap.routeLength
         let distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
         let remainingDistance = arrived ? 0 : remaining
-        let remainingDuration = arrived ? 0 : remainingDurationSeconds(
+        let remainingDuration = arrived ? 0 : Self.remainingDurationSeconds(
             route: route,
             remainingDistance: remainingDistance,
             routeLength: snap.routeLength
@@ -64,36 +81,19 @@ enum NavigationEngine {
         )
     }
 
-    static func alignedUserCoordinate(
-        _ user: CLLocationCoordinate2D,
-        route: [GeoPoint]
-    ) -> CLLocationCoordinate2D {
-        guard CLLocationCoordinate2DIsValid(user), route.count >= 2 else { return user }
-        let inChina = CoordinateTransform.isInChina(user)
-            || route.contains { CoordinateTransform.isInChina($0.coordinate) }
-        guard inChina else { return user }
-
-        let rawOff = snap(user, onto: route).distanceOff
-        let candidates = uniqueCoordinates([
-            user,
-            CoordinateTransform.wgs84ToGcj02(user),
-            CoordinateTransform.gcj02ToWgs84(user)
-        ])
-        var best = user
-        var bestOff = rawOff
-        for candidate in candidates {
-            let off = snap(candidate, onto: route).distanceOff
-            if off + 1 < bestOff {
-                best = candidate
-                bestOff = off
-            }
+    private func alignedSnap(_ user: CLLocationCoordinate2D) -> (CLLocationCoordinate2D, RouteSnap) {
+        let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths)
+        // A datum switch is forbidden near the raw route. Reuse the projection in that common case.
+        guard raw.distanceOff > Self.datumSwitchRawOffRouteMeters,
+              CoordinateTransform.isInChina(user) else { return (user, raw) }
+        var best = (user, raw)
+        for candidate in [CoordinateTransform.wgs84ToGcj02(user), CoordinateTransform.gcj02ToWgs84(user)] {
+            let projected = Self.snap(candidate, onto: geometry, segmentLengths: segmentLengths)
+            if projected.distanceOff + 1 < best.1.distanceOff { best = (candidate, projected) }
         }
-        if rawOff > datumSwitchRawOffRouteMeters,
-           bestOff < datumSwitchAlignedOnRouteMeters,
-           bestOff + 100 < rawOff {
-            return best
-        }
-        return user
+        guard best.1.distanceOff < Self.datumSwitchAlignedOnRouteMeters,
+              best.1.distanceOff + 100 < raw.distanceOff else { return (user, raw) }
+        return best
     }
 
     static func routeGeometry(_ route: PlannedRoute) -> [GeoPoint] {
@@ -111,9 +111,8 @@ enum NavigationEngine {
         let lastIndex = max(route.steps.count - 1, 0)
         var stepIndex = min(max(previousStepIndex, 0), lastIndex)
         if let destination = route.steps.last?.point ?? route.coordinates.last,
-           CLLocationCoordinate2DIsValid(user) {
-            let aligned = alignedUserCoordinate(user, route: [GeoPoint(user), destination])
-            let remaining = GeoPoint(aligned).distance(to: destination)
+           CLLocationCoordinate2DIsValid(user), CLLocationCoordinate2DIsValid(destination.coordinate) {
+            let remaining = GeoPoint(user).distance(to: destination)
             let arrived = remaining <= arrivalDistanceMeters
             if arrived { stepIndex = lastIndex }
             return NavigationProgress(
@@ -156,22 +155,30 @@ enum NavigationEngine {
     private static func stepEndDistances(
         route: PlannedRoute,
         geometry: [GeoPoint],
-        routeLength: Double
+        segmentLengths: [Double]
     ) -> [Double] {
-        guard !route.steps.isEmpty else { return [routeLength] }
+        guard !route.steps.isEmpty, let first = geometry.first else { return [] }
+        // AMap step endpoints are usually vertices. Preserve the first visit on loops.
+        var vertices: [GeoPoint: Double] = [first: 0]
+        var routeLength = 0.0
+        for (length, point) in zip(segmentLengths, geometry.dropFirst()) {
+            routeLength += length
+            if vertices[point] == nil { vertices[point] = routeLength }
+        }
         var ends: [Double] = []
         var consumed = 0.0
         for (index, step) in route.steps.enumerated() {
             consumed += max(step.distanceMeters, 0)
             var end = min(consumed, routeLength)
-            if let point = step.point {
-                let snapped = snap(point.coordinate, onto: geometry)
-                if snapped.distanceOff < 80 {
-                    end = snapped.distanceAlong
-                }
-            }
             if index == route.steps.count - 1 {
                 end = routeLength
+            } else if let point = step.point {
+                if let exact = vertices[point] {
+                    end = exact
+                } else {
+                    let snapped = snap(point.coordinate, onto: geometry, segmentLengths: segmentLengths)
+                    if snapped.distanceOff < 80 { end = snapped.distanceAlong }
+                }
             }
             if let previous = ends.last {
                 end = max(end, previous)
@@ -200,7 +207,9 @@ enum NavigationEngine {
         var routeLength: Double
     }
 
-    private static func snap(_ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint]) -> RouteSnap {
+    private static func snap(
+        _ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint], segmentLengths: [Double]
+    ) -> RouteSnap {
         guard points.count >= 2 else {
             let off = points.first.map { GeoPoint(coordinate).distance(to: $0) } ?? .greatestFiniteMagnitude
             return RouteSnap(distanceAlong: 0, distanceOff: off, routeLength: 0)
@@ -212,7 +221,7 @@ enum NavigationEngine {
         for index in 0..<(points.count - 1) {
             let start = points[index]
             let end = points[index + 1]
-            let segment = start.distance(to: end)
+            let segment = segmentLengths[index]
             let projection = project(coordinate, onto: start, end)
             if projection.distance < bestOff {
                 bestOff = projection.distance
@@ -240,18 +249,5 @@ enum NavigationEngine {
         let dx = px - t * bx
         let dy = py - t * by
         return (t, hypot(dx, dy))
-    }
-
-    private static func uniqueCoordinates(_ coordinates: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
-        var unique: [CLLocationCoordinate2D] = []
-        for coordinate in coordinates where CLLocationCoordinate2DIsValid(coordinate) {
-            if !unique.contains(where: {
-                abs($0.latitude - coordinate.latitude) < 0.0000001
-                    && abs($0.longitude - coordinate.longitude) < 0.0000001
-            }) {
-                unique.append(coordinate)
-            }
-        }
-        return unique
     }
 }

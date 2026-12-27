@@ -43,6 +43,17 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertEqual(service.coordinate?.longitude ?? 0, hangzhou.longitude, accuracy: 0.000001)
     }
 
+    func testNavigationWithoutSensorManagerKeepsInjectedFixAcrossStops() {
+        let service = authorizedService()
+        service.accept(fix(hangzhou, accuracy: 8, age: 0))
+        for walking in [false, true] {
+            service.setNavigating(true, walking: walking)
+            service.setNavigating(false)
+            XCTAssertNil(service.headingDegrees)
+            XCTAssertEqual(service.coordinate?.latitude, hangzhou.latitude)
+        }
+    }
+
     func testCoarseAndInvalidFixesAreRejected() {
         let service = authorizedService()
         service.accept(fix(hangzhou, accuracy: 12, age: 1))
@@ -51,6 +62,18 @@ final class LocationPipelineTests: XCTestCase {
         XCTAssertEqual(service.coordinate?.latitude ?? 0, hangzhou.latitude, accuracy: 0.000001)
         XCTAssertFalse(LocationService.isUsable(fix(hangzhou, accuracy: 120, age: 0)))
         XCTAssertFalse(LocationService.isUsable(fix(hangzhou, accuracy: -1, age: 0)))
+    }
+
+    func testForegroundDiscardsAnExpiredFixAndIgnoresIdleBackgroundUpdates() {
+        let service = authorizedService()
+        let original = fix(hangzhou, accuracy: 8, age: 0)
+        service.accept(original)
+        service.setBackgrounded(true)
+        service.accept(fix(.init(latitude: 30.4, longitude: 120.2), accuracy: 8, age: 0))
+        XCTAssertEqual(service.location, original)
+        service.setBackgrounded(false, now: original.timestamp.addingTimeInterval(30))
+        XCTAssertNil(service.coordinate)
+        XCTAssertNil(service.distanceLocation)
     }
 
     func testStaleCachedFixIsRejected() {

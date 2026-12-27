@@ -38,7 +38,7 @@ final class MapSession {
     private(set) var searchText = ""
     private(set) var isCompleting = false
     private(set) var searchError: String?
-    var suggestions: [SearchSuggestion] = []
+    private(set) var suggestions: [SearchSuggestion] = []
     var searchResults: [Place] = []
     var selectedPlace: Place?
     var isSearching = false
@@ -58,6 +58,7 @@ final class MapSession {
     var routeError: String?
     var navigationStepIndex = 0
     private(set) var navigationProgress: NavigationProgress?
+    @ObservationIgnored private var navigationEngine: NavigationEngine?
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -77,7 +78,8 @@ final class MapSession {
     private var lastRouteOrigin: CLLocationCoordinate2D?
     private var lastRouteDestinationID: String?
     private var lastRouteMode: TransportMode?
-    private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
+    @ObservationIgnored private var headingCameraTask: Task<Void, Never>?
+    @ObservationIgnored private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -87,13 +89,10 @@ final class MapSession {
     private var routeGeneration = RequestGeneration()
     private var reverseGeocodeGeneration = RequestGeneration()
     private var assignmentGeneration = RequestGeneration()
-    private var categoryBackfillGeneration = RequestGeneration()
-    private var categoryBackfillSequence = 0
-    private var categoryBackfillInFlightSequence: Int?
-    private var categoryBackfillNeedsRerun = false
-    @ObservationIgnored private var categoryBackfillProvider: MapDataProvider?
+    @ObservationIgnored private var categoryBackfillTask: Task<Void, Never>?
+    @ObservationIgnored private var categoryBackfillNeedsRerun = false
     @ObservationIgnored private var suggestionCategoryTask: Task<Void, Never>?
-    private var suggestionCategoryCache: [String: (category: String?, categoryCode: String)] = [:]
+    @ObservationIgnored private var suggestionCategoryCache: [SuggestionKey: (category: String?, categoryCode: String)] = [:]
     private var didApplyInitialLocation = false
     private var searchAwaitingFirstFix = false
     private var pendingRecenter = false
@@ -123,10 +122,9 @@ final class MapSession {
             usesInjectedProvider = false
         }
         self.locationService.onUpdate = { [weak self] in self?.handleLocationUpdate() }
-        Task { await self.backfillLibraryCategories() }
+        self.locationService.onHeadingUpdate = { [weak self] in self?.scheduleHeadingCamera() }
+        self.locationService.onFixFailure = { [weak self] in self?.handleFixFailure() }
     }
-
-    var currentProvider: MapDataProvider { provider }
 
     private var searchCenter: CLLocationCoordinate2D {
         if !cameraPosition.positionedByUser, let coordinate = locationService.coordinate {
@@ -169,7 +167,34 @@ final class MapSession {
         locationService.requestIfNeeded()
         NavigationLiveActivityManager.shared.endStaleActivities()
         if !didApplyInitialLocation { applyPitch() }
-        Task { await backfillLibraryCategories() }
+        scheduleCategoryBackfill()
+    }
+
+    func setBackgrounded(_ backgrounded: Bool) {
+        guard backgrounded != locationService.isBackgrounded else { return }
+        locationService.setBackgrounded(backgrounded)
+        if backgrounded {
+            cancelHeadingCamera()
+            categoryBackfillTask?.cancel()
+            categoryBackfillTask = nil
+            suggestionCategoryTask?.cancel()
+        } else {
+            if panel != .navigation { scheduleCategoryBackfill() }
+            if panel == .search { resolveSuggestionCategories(token: searchGeneration.value) }
+            if panel == .navigation { applyNavigationCamera() }
+        }
+    }
+
+    private func handleFixFailure() {
+        if routeAwaitingFix, panel == .directions {
+            routeError = "暂时无法获取当前位置，请检查定位信号后重试。定位恢复后将自动规划路线。"
+        }
+        if pendingRecenter || pendingFrequentCurrentLocation {
+            bannerMessage = "暂时无法获取当前位置，请检查定位信号后重试。"
+            pendingRecenter = false
+            pendingFrequentCurrentLocation = false
+            followMode = .none
+        }
     }
 
     private func refreshProvider() {
@@ -178,12 +203,18 @@ final class MapSession {
         if !usesInjectedProvider {
             provider = MapProviderRegistry.provider(for: settings.dataSource, settings: settings)
         }
+        categoryBackfillTask?.cancel()
+        categoryBackfillTask = nil
+        library.resetCategoryLookupSession()
+        suggestionCategoryCache.removeAll()
+        scheduleCategoryBackfill()
         resumeVisibleQueriesAfterProviderChange()
     }
 
     func setAMapKey(_ key: String) {
         settings.setAMapKey(key)
-        if settings.dataSource == .amap || (panel == .directions && transportMode == .transit) {
+        if settings.dataSource == .amap ||
+            (panel == .directions && (transportMode == .transit || isPlanningRoute || routeError != nil)) {
             refreshProvider()
         }
         bannerMessage = settings.hasAMapKey ? "高德 Key 已保存到本机" : "已清除高德 Key"
@@ -192,13 +223,6 @@ final class MapSession {
     func setDataSource(_ source: MapDataSource) {
         settings.dataSource = source
         refreshProvider()
-        library.resetCategoryLookupSession()
-        suggestionCategoryCache.removeAll()
-        _ = categoryBackfillGeneration.bump()
-        categoryBackfillSequence += 1
-        categoryBackfillInFlightSequence = nil
-        categoryBackfillNeedsRerun = false
-        Task { await backfillLibraryCategories() }
         if source == .amap && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
         } else {
@@ -207,25 +231,30 @@ final class MapSession {
     }
 
     private func handleLocationUpdate() {
-        if routeAwaitingFix, panel == .directions { planRoutes() }
-        if panel == .directions,
-           !isPlanningRoute,
-           let planned = lastRouteOrigin,
-           let coordinate = locationService.coordinate,
-           GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
-            planRoutes()
-        }
         guard let coordinate = locationService.coordinate else {
-            if locationService.isDenied {
-                if pendingRecenter || pendingFrequentCurrentLocation {
-                    bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
-                }
-                pendingRecenter = false
-                pendingFrequentCurrentLocation = false
-                followMode = .none
-                if cameraPosition.followsUserLocation { cameraPosition = .region(visibleRegion) }
+            guard !locationService.isAuthorized else { return }
+            if pendingRecenter || pendingFrequentCurrentLocation || panel == .navigation {
+                bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
             }
+            pendingRecenter = false
+            pendingFrequentCurrentLocation = false
+            followMode = .none
+            if cameraPosition.followsUserLocation { cameraPosition = .region(visibleRegion) }
+            if panel == .navigation {
+                stopNavigation()
+                panel = .directions
+                detent = .large
+            }
+            if panel == .directions { planRoutes() }
             return
+        }
+        if panel == .directions, !isPlanningRoute {
+            if routeAwaitingFix {
+                planRoutes()
+            } else if let planned = lastRouteOrigin,
+                      GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
+                planRoutes()
+            }
         }
 
         if pendingFrequentCurrentLocation, frequentAssignment != nil {
@@ -242,6 +271,7 @@ final class MapSession {
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
             updateNavigationProgress(coordinate: coordinate)
+            updateNavigationLiveActivity()
             if followMode != .none {
                 applyNavigationCamera()
             }
@@ -329,19 +359,22 @@ final class MapSession {
     }
 
     func updateMapCamera(_ camera: MapCamera) {
-        navigationCamera = camera
         if panel == .navigation {
+            navigationCamera = camera
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
         }
         updateMapCameraHeading(camera.heading)
     }
 
     func updateMapCameraHeading(_ heading: CLLocationDirection) {
-        guard heading >= 0, abs(mapCameraHeading - heading) > 0.5 else { return }
+        guard heading.isFinite, heading >= 0 else { return }
+        let delta = NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: mapCameraHeading)
+        guard min(delta, 360 - delta) > 0.5 else { return }
         mapCameraHeading = heading
     }
 
     func userDidPanMap() {
+        cancelHeadingCamera()
         // MapKit already moved the camera. Never restore an earlier visible region here.
         mayFitResponse = false
         didApplyInitialLocation = true
@@ -373,6 +406,7 @@ final class MapSession {
     }
 
     func collapseHome() {
+        stopNavigation()
         cancelAllWork()
         dismissKeyboard()
         searchText = ""
@@ -383,12 +417,6 @@ final class MapSession {
         if !cameraPosition.followsUserLocation { followMode = .none }
         frequentAssignment = nil
         pendingCustomFrequentTitle = ""
-        navigationStepIndex = 0
-        navigationProgress = nil
-        showNavigationRouteDetails = false
-        navigationPerspective = .threeD
-        NavigationLiveActivityManager.shared.end()
-        locationService.setNavigating(false)
         pendingRecenter = false
     }
 
@@ -398,12 +426,17 @@ final class MapSession {
     }
 
     func updateSearchText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if panel == .search, isCompleting || !suggestions.isEmpty,
+           trimmed == searchText.trimmingCharacters(in: .whitespacesAndNewlines) {
+            searchText = text
+            return
+        }
         cancelSearchWork()
         searchText = text
         activeCategory = nil
         panel = .search
         if !searchResults.isEmpty { searchResults = [] }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         isCompleting = true
         let token = searchGeneration.value
@@ -500,6 +533,7 @@ final class MapSession {
     }
 
     func selectPlace(_ place: Place) {
+        stopNavigation()
         cancelSearchWork()
         pendingRecenter = false
         followMode = .none
@@ -514,88 +548,88 @@ final class MapSession {
         panel = .place
         detent = .medium
         look(at: place.coordinate, distance: is3D ? 900 : 1200)
-        Task { await backfillLibraryCategories() }
+        scheduleCategoryBackfill()
     }
 
-    func backfillLibraryCategories() async {
-        if categoryBackfillInFlightSequence != nil, categoryBackfillProvider === provider {
+    private func scheduleCategoryBackfill() {
+        guard !locationService.isBackgrounded else { return }
+        guard categoryBackfillTask == nil else {
             categoryBackfillNeedsRerun = true
             return
         }
-        categoryBackfillSequence += 1
-        let sequence = categoryBackfillSequence
-        let token = categoryBackfillGeneration.value
-        let provider = self.provider
-        categoryBackfillInFlightSequence = sequence
-        categoryBackfillProvider = provider
         categoryBackfillNeedsRerun = false
-        await library.backfillMissingCategories(
-            lookup: { place in
-                try await provider.lookupStructuredCategory(for: place)
-            },
-            delayNanoseconds: 350_000_000,
-            shouldApply: { [weak self] in
-                guard let self else { return false }
-                return self.categoryBackfillGeneration.isCurrent(token)
-                    && self.categoryBackfillSequence == sequence
-                    && self.provider === provider
-            }
-        )
-        let isCurrent = categoryBackfillInFlightSequence == sequence
-        let shouldRerun = isCurrent
-            && categoryBackfillNeedsRerun
-            && categoryBackfillGeneration.isCurrent(token)
-            && self.provider === provider
-        if isCurrent {
-            categoryBackfillInFlightSequence = nil
-            categoryBackfillProvider = nil
-            categoryBackfillNeedsRerun = false
+        categoryBackfillTask = Task { [weak self, library, provider] in
+            repeat {
+                guard !Task.isCancelled, self?.provider === provider else { return }
+                self?.categoryBackfillNeedsRerun = false
+                let result = await library.backfillMissingCategories(
+                    lookup: { try await provider.lookupStructuredCategory(for: $0) },
+                    delayNanoseconds: 350_000_000,
+                    shouldApply: { self?.provider === provider }
+                )
+                // A cancelled task must never clear a replacement task's handle.
+                guard !Task.isCancelled else { return }
+                // After a pause, only a new scheduling event may restart lookups.
+                if result == .paused { break }
+            } while self?.categoryBackfillNeedsRerun == true
+            self?.categoryBackfillNeedsRerun = false
+            self?.categoryBackfillTask = nil
         }
-        if shouldRerun {
-            await backfillLibraryCategories()
+    }
+
+    private struct SuggestionKey: Hashable {
+        let title: String
+        let subtitle: String
+        let point: GeoPoint?
+        let poiID: String?
+
+        init(_ suggestion: SearchSuggestion) {
+            title = suggestion.title
+            subtitle = suggestion.subtitle
+            point = suggestion.point
+            poiID = suggestion.poiId
         }
+
+        var canCache: Bool { point != nil || poiID != nil || !subtitle.isEmpty }
     }
 
     private func applyingCachedSuggestionCategory(_ suggestion: SearchSuggestion) -> SearchSuggestion {
         guard !POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode),
-              let cached = suggestionCategoryCache[suggestionCategoryKey(suggestion)] else {
-            return suggestion
-        }
+              let cached = suggestionCategoryCache[SuggestionKey(suggestion)] else { return suggestion }
         var resolved = suggestion
         resolved.category = cached.category
         resolved.categoryCode = cached.categoryCode
         return resolved
     }
 
-    private func suggestionCategoryKey(_ suggestion: SearchSuggestion) -> String {
-        "\(suggestion.title)|\(suggestion.subtitle)"
-    }
-
     private func resolveSuggestionCategories(token: Int) {
-        suggestionCategoryTask?.cancel()
-        suggestionCategoryTask = Task { [weak self] in
-            guard let self else { return }
-            let provider = self.provider
-            let visibleCount = min(self.suggestions.count, 6)
-            for index in 0..<visibleCount {
-                guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
-                let suggestion = self.suggestions[index]
-                if POIIconResolver.isStructuredCategoryCode(suggestion.categoryCode) { continue }
-                if index > 0 {
-                    try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
-                }
+        guard !locationService.isBackgrounded else { return }
+        let candidates = suggestions.prefix(6).enumerated().filter {
+            !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
+        }
+        guard !candidates.isEmpty else { return }
+        suggestionCategoryTask = Task { [weak self, provider] in
+            for (index, suggestion) in candidates {
                 do {
+                    // Allow a new fragment or a selection to cancel speculative lookups.
+                    try await Task.sleep(for: .milliseconds(250))
+                    guard let self, self.canApplySearch(token, in: .search), self.provider === provider else { return }
                     let resolved = try await provider.lookupSuggestionCategory(suggestion)
-                    guard !Task.isCancelled, self.canApplySearch(token, in: .search), self.provider === provider else { return }
-                    guard POIIconResolver.isStructuredCategoryCode(resolved.categoryCode),
-                          let code = resolved.categoryCode else { continue }
-                    self.suggestionCategoryCache[self.suggestionCategoryKey(suggestion)] = (resolved.category, code)
-                    if self.suggestions.indices.contains(index), self.suggestions[index].id == suggestion.id {
-                        self.suggestions[index] = resolved
+                    guard self.canApplySearch(token, in: .search), self.provider === provider,
+                          self.suggestions.indices.contains(index), self.suggestions[index].id == suggestion.id else { return }
+                    guard resolved.id == suggestion.id, let code = resolved.categoryCode,
+                          POIIconResolver.isStructuredCategoryCode(code) else { continue }
+                    let key = SuggestionKey(suggestion)
+                    if key.canCache {
+                        if self.suggestionCategoryCache.count >= 96 { self.suggestionCategoryCache.removeAll(keepingCapacity: true) }
+                        self.suggestionCategoryCache[key] = (resolved.category, code)
                     }
+                    var updated = suggestion
+                    updated.category = resolved.category
+                    updated.categoryCode = code
+                    self.suggestions[index] = updated
                 } catch {
-                    continue
+                    if Task.isCancelled || MapDataError.shouldPauseLookups(error) { return }
                 }
             }
         }
@@ -681,12 +715,12 @@ final class MapSession {
         panel = .home
         detent = .medium
         look(at: place.coordinate, distance: is3D ? 900 : 1200)
-        Task { await backfillLibraryCategories() }
+        scheduleCategoryBackfill()
     }
 
     func toggleFavorite(_ place: Place) {
         library.toggleFavorite(place)
-        Task { await backfillLibraryCategories() }
+        scheduleCategoryBackfill()
     }
 
     func selectPlaceFromMapTap(_ coordinate: CLLocationCoordinate2D) {
@@ -699,6 +733,7 @@ final class MapSession {
             selectedPlace = place
         }
         guard selectedPlace != nil else { return }
+        stopNavigation()
         if selectedPlace?.id != lastRouteDestinationID {
             selectedRouteIndex = 0
         }
@@ -714,6 +749,10 @@ final class MapSession {
     }
 
     func planRoutes() {
+        if panel == .navigation {
+            stopNavigation()
+            panel = .directions
+        }
         guard panel == .directions, let destination = selectedPlace else { return }
         cancelRouteWork(clearResults: true)
         let token = routeGeneration.value
@@ -722,16 +761,18 @@ final class MapSession {
 
         // The visible region is often centered on the destination. It isn't a route origin.
         guard let origin = locationService.coordinate else {
-            routeAwaitingFix = !locationService.isDenied
-            routeError = routeAwaitingFix ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
+            // A later grant can resume planning, but only from a fresh fix.
+            routeAwaitingFix = true
+            routeError = !locationService.isDenied ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
             showsTransitAssistActions = mode == .transit
-            if routeAwaitingFix { locationService.requestFreshFix() }
+            if !locationService.isDenied { locationService.requestFreshFix() }
             return
         }
 
         // Ask Core Location for a fresh navigation-grade fix. A later update
         // replans only when that fix moves the origin by more than 45 m.
         locationService.requestFreshFix()
+        guard routeGeneration.isCurrent(token) else { return }
         lastRouteOrigin = origin
         isPlanningRoute = true
         mayFitResponse = true
@@ -752,12 +793,14 @@ final class MapSession {
             } catch {
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 let fallback = await self.fallbackToAMapIfNeeded(
+                    after: error,
                     origin: origin,
                     destination: destination,
                     mode: mode,
                     token: token
                 )
-                if fallback.succeeded { return }
+                guard !fallback.succeeded,
+                      self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 self.isPlanningRoute = false
                 self.showsTransitAssistActions = mode == .transit
                 self.routeError = Self.routeFailureMessage(
@@ -780,53 +823,44 @@ final class MapSession {
         hasAMapKey: Bool,
         amapFallbackError: Error? = nil
     ) -> String {
-        if mode == .transit && !hasAMapKey {
+        let failure = amapFallbackError ?? error
+        let usingAMap = amapFallbackError != nil || dataSource == .amap || (mode == .transit && hasAMapKey)
+        if let providerError = failure as? MapDataError {
+            switch providerError {
+            case .missingAMapKey, .amap, .amapRateLimited, .network:
+                return providerError.localizedDescription
+            default: break
+            }
+        }
+        if MapDataError.isOffline(failure) {
+            return "当前网络不可用，请联网后重试。"
+        }
+        if (failure as NSError).domain == NSURLErrorDomain {
+            return "暂时无法规划路线，请检查网络后重试。"
+        }
+        if mode == .transit && !usingAMap {
             return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
         }
-        if let amapFallbackError {
-            return amapFailureMessage(amapFallbackError)
-        }
-        if case .amap(let message) = error as? MapDataError {
-            return message
-        }
-        if case .missingAMapKey = error as? MapDataError {
-            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
-        }
-        if isNetworkFailure(error) {
-            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-        }
-        if mode != .transit,
-           dataSource == .appleMapKit,
-           CoordinateTransform.isInChina(origin),
-           isDirectionsUnavailable(error) {
-            if hasAMapKey {
-                return "暂时无法规划路线，请稍后重试或更换出行方式。"
+        if usingAMap {
+            if mode == .transit { return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。" }
+            if case .noResults = failure as? MapDataError {
+                return "高德未找到可用路线，请检查起终点或更换出行方式。"
             }
-            return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+            return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
         }
-        if mode == .transit {
-            return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。"
+        if let mapError = failure as? MKError, mapError.code == .loadingThrottled {
+            return "Apple 地图路线请求过于频繁，请稍后重试。"
+        }
+        if case .noResults = failure as? MapDataError {
+            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
+        }
+        if isDirectionsUnavailable(failure) {
+            if !hasAMapKey && CoordinateTransform.isInChina(origin) {
+                return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+            }
+            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
         }
         return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-    }
-
-    static func isNetworkFailure(_ error: Error) -> Bool {
-        if let urlError = error as? URLError {
-            switch urlError.code {
-            case .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-                return true
-            default:
-                break
-            }
-        }
-        let nsError = error as NSError
-        if nsError.domain == NSURLErrorDomain {
-            return true
-        }
-        if case .network = error as? MapDataError {
-            return true
-        }
-        return false
     }
 
     static func isDirectionsUnavailable(_ error: Error) -> Bool {
@@ -841,22 +875,6 @@ final class MapSession {
             return true
         }
         return false
-    }
-
-    private static func amapFailureMessage(_ error: Error) -> String {
-        if case .amap(let message) = error as? MapDataError {
-            return message
-        }
-        if case .missingAMapKey = error as? MapDataError {
-            return MapDataError.missingAMapKey.errorDescription ?? "尚未填写高德 Web 服务 API Key。"
-        }
-        if isNetworkFailure(error) {
-            return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
-        }
-        if let description = (error as? LocalizedError)?.errorDescription, !description.isEmpty {
-            return description
-        }
-        return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
     }
 
     private func applyPlannedRoutes(
@@ -897,12 +915,14 @@ final class MapSession {
     }
 
     private func fallbackToAMapIfNeeded(
+        after failure: Error,
         origin: CLLocationCoordinate2D,
         destination: Place,
         mode: TransportMode,
         token: Int
     ) async -> (succeeded: Bool, error: Error?) {
-        guard !usesInjectedProvider,
+        guard !MapDataError.isOffline(failure),
+              !(failure is CancellationError),
               mode != .transit,
               settings.dataSource == .appleMapKit,
               settings.hasAMapKey,
@@ -948,13 +968,18 @@ final class MapSession {
     }
 
     func selectRoute(_ index: Int) {
-        guard routes.indices.contains(index) else { return }
+        guard panel == .directions, routes.indices.contains(index) else { return }
         selectedRouteIndex = index
         fit(route: routes[index])
     }
 
     func startNavigation() {
-        guard let route = selectedRoute, !route.isETAOnly else { return }
+        guard panel == .directions, !isPlanningRoute, let route = selectedRoute, !route.isETAOnly else { return }
+        guard !locationService.isDenied, locationService.coordinate != nil else {
+            planRoutes()
+            return
+        }
+        navigationEngine = NavigationEngine(route: route)
         panel = .navigation
         detent = .collapsed
         searchResults = selectedPlace.map { [$0] } ?? []
@@ -966,7 +991,6 @@ final class MapSession {
         followMode = .heading
         navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
-        locationService.startHeadingUpdates()
         applyNavigationCamera()
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)
@@ -975,18 +999,26 @@ final class MapSession {
     }
 
     func endNavigation() {
+        guard panel == .navigation else { return }
+        stopNavigation()
         panel = .directions
         detent = .large
+        if let route = selectedRoute { fit(route: route) }
+    }
+
+    private func stopNavigation() {
+        guard panel == .navigation else { return }
         followMode = .none
         navigationMapOrientation = .compass
         navigationPerspective = .threeD
         showNavigationRouteDetails = false
+        navigationStepIndex = 0
         navigationProgress = nil
+        navigationCamera = nil
+        navigationEngine = nil
+        cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
-        if let route = selectedRoute {
-            fit(route: route)
-        }
     }
 
     func distanceText(for place: Place) -> String? {
@@ -1097,11 +1129,29 @@ final class MapSession {
         )
     }
 
+    /// Only compass events are coalesced. GPS, recenter and mode changes apply immediately.
+    private func scheduleHeadingCamera() {
+        guard panel == .navigation, followMode == .heading, navigationMapOrientation == .compass,
+              headingCameraTask == nil else { return }
+        headingCameraTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled, let self else { return }
+            self.headingCameraTask = nil
+            self.applyNavigationCamera()
+        }
+    }
+
+    private func cancelHeadingCamera() {
+        headingCameraTask?.cancel()
+        headingCameraTask = nil
+    }
+
     /// Navigation camera. Heading-up follows compass, then GPS course.
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera() {
-        guard panel == .navigation, followMode != .none else { return }
+        cancelHeadingCamera()
+        guard panel == .navigation, followMode != .none, !locationService.isBackgrounded else { return }
         guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
 
@@ -1116,7 +1166,6 @@ final class MapSession {
         }
 
         let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)
-        navigationCameraDistance = distance
         let framed = NavigationCameraFraming.camera(
             userWGS84: coordinate,
             heading: heading,
@@ -1127,7 +1176,7 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
-        cameraPosition = .camera(framed)
+        if cameraPosition.camera != framed { cameraPosition = .camera(framed) }
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.
@@ -1247,9 +1296,8 @@ final class MapSession {
     }
 
     private func updateNavigationProgress(coordinate: CLLocationCoordinate2D) {
-        guard let route = selectedRoute else { return }
-        let progress = NavigationEngine.progress(
-            along: route,
+        guard let navigationEngine else { return }
+        let progress = navigationEngine.progress(
             from: coordinate,
             previousStepIndex: navigationStepIndex
         )
@@ -1259,7 +1307,6 @@ final class MapSession {
         if navigationStepIndex != progress.stepIndex {
             navigationStepIndex = progress.stepIndex
         }
-        updateNavigationLiveActivity()
     }
 
     private func startNavigationLiveActivity() {

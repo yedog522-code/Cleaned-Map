@@ -170,23 +170,21 @@ enum NavigationMapPerspective: String, Equatable, CaseIterable, Identifiable {
 enum NavigationHeadingArrow {
     /// Screen rotation for an arrow drawn in map space. Zero when heading is unknown.
     static func rotationDegrees(userHeading: CLLocationDirection?, mapHeading: CLLocationDirection) -> Double {
-        guard let userHeading, userHeading >= 0 else { return 0 }
-        var delta = userHeading - mapHeading
-        while delta < 0 { delta += 360 }
-        while delta >= 360 { delta -= 360 }
-        return delta
+        guard let userHeading, userHeading.isFinite, userHeading >= 0, mapHeading.isFinite else { return 0 }
+        let delta = (userHeading - mapHeading).truncatingRemainder(dividingBy: 360)
+        return delta < 0 ? delta + 360 : delta
     }
 
     static func headingDegrees(from heading: CLHeading?) -> CLLocationDirection? {
         guard let heading, heading.headingAccuracy >= 0 else { return nil }
         let value = heading.trueHeading >= 0 ? heading.trueHeading : heading.magneticHeading
-        return value >= 0 ? value : nil
+        return value.isFinite && value >= 0 ? value : nil
     }
 
     /// Compass heading when the device reports one; otherwise GPS course.
     static func preferredHeading(compass: CLLocationDirection?, course: CLLocationDirection?) -> CLLocationDirection? {
-        if let compass, compass >= 0 { return compass }
-        if let course, course >= 0 { return course }
+        if let compass, compass.isFinite, compass >= 0 { return compass }
+        if let course, course.isFinite, course >= 0 { return course }
         return nil
     }
 }
@@ -383,6 +381,7 @@ enum FrequentAssignmentTarget: Equatable, Identifiable {
 enum MapDataError: LocalizedError {
     case missingAMapKey
     case amap(String)
+    case amapRateLimited(String)
     case noResults
     case transitUnavailable
     case locationUnavailable
@@ -390,7 +389,24 @@ enum MapDataError: LocalizedError {
     case throttled
     case searchUnavailable
 
+    /// MapKit can wrap a connectivity error in a provider error.
+    static func isOffline(_ error: Error) -> Bool {
+        let error = error as NSError
+        let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        return [error, underlying].compactMap { $0 }.contains {
+            $0.domain == NSURLErrorDomain && $0.code == NSURLErrorNotConnectedToInternet
+        }
+    }
+
+    static func shouldPauseLookups(_ error: Error) -> Bool {
+        switch searchFailure(error) {
+        case .throttled, .amapRateLimited, .missingAMapKey: return true
+        default: return isOffline(error) || error is CancellationError
+        }
+    }
+
     static func searchFailure(_ error: Error) -> MapDataError {
+        if isOffline(error) { return .network("当前网络不可用，请联网后重试。") }
         if let known = error as? MapDataError { return known }
         if let mapError = error as? MKError {
             switch mapError.code {
@@ -409,7 +425,7 @@ enum MapDataError: LocalizedError {
         switch self {
         case .missingAMapKey:
             return "尚未填写高德 Web 服务 API Key。请点击右上角头像，在设置中粘贴 Key。"
-        case .amap(let message):
+        case .amap(let message), .amapRateLimited(let message):
             return message
         case .noResults:
             return "没有找到相关地点，请移动地图或换个关键词后重试。"

@@ -74,6 +74,45 @@ final class NavigationEngineTests: XCTestCase {
         XCTAssertFalse(moved.hasArrived)
     }
 
+    func testPreparedRouteUsesSegmentGeometryAndDoesNotRegressAfterGPSJitter() {
+        var route = sampleRoute(usingGCJ: false)
+        let points = route.coordinates
+        route.segments = [RouteSegment(id: "segment", kind: .driving, coordinates: points, lineName: nil)]
+        route.coordinates = []
+        let engine = NavigationEngine(route: route)
+        let turn = engine.progress(from: points[2].coordinate, previousStepIndex: 0)
+        let earlier = engine.progress(from: points[1].coordinate, previousStepIndex: turn.stepIndex)
+        XCTAssertEqual(turn.stepIndex, 2)
+        XCTAssertEqual(earlier.stepIndex, turn.stepIndex)
+        XCTAssertTrue(engine.progress(from: points[4].coordinate, previousStepIndex: turn.stepIndex).hasArrived)
+    }
+
+    func testManeuverBetweenVerticesFallsBackToProjection() {
+        var route = sampleRoute(usingGCJ: false)
+        let start = route.coordinates[0]
+        route.steps[1].point = GeoPoint(latitude: start.latitude + 0.001, longitude: start.longitude)
+        let engine = NavigationEngine(route: route)
+        let progress = engine.progress(from: start.coordinate, previousStepIndex: 0)
+        XCTAssertEqual(progress.distanceToManeuverMeters, 111, accuracy: 2)
+        XCTAssertEqual(progress.stepIndex, 1)
+    }
+
+    func testDuplicateVerticesAndMissingGeometryCannotCauseFalseArrival() {
+        var route = sampleRoute(usingGCJ: false)
+        let first = route.coordinates[0]
+        route.coordinates = [first, first]
+        let engine = NavigationEngine(route: route)
+        let progress = engine.progress(from: first.coordinate, previousStepIndex: 0)
+        XCTAssertFalse(progress.hasArrived)
+        XCTAssertGreaterThan(progress.remainingDistanceMeters, 100)
+        route.steps = []
+        route.coordinates = []
+        let missing = NavigationEngine(route: route).progress(from: first.coordinate, previousStepIndex: 100)
+        XCTAssertEqual(missing.stepIndex, 0)
+        XCTAssertFalse(missing.hasArrived)
+        XCTAssertEqual(missing.remainingDistanceMeters, route.distanceMeters)
+    }
+
     func testSelectedRouteStrokeStaysOpaqueWithUnchangedWidth() {
         XCTAssertEqual(RouteOverlayStyle.selectedLineWidth, 7)
         XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)
