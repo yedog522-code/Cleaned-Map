@@ -124,6 +124,34 @@ final class AMapRouteParserTests: XCTestCase {
         XCTAssertTrue(routes[0].steps.contains(where: { $0.lineName?.contains("地铁1号线") == true }))
     }
 
+    func testTransitGuidanceKeepsEachWalkAndRideUntilItsEnd() throws {
+        let walk = ["distance": "222", "polyline": "120.16,30.25;120.16,30.252"]
+        let ride = ["name": "1路", "distance": "888", "polyline": "120.16,30.252;120.16,30.260"]
+        let transfer = ["distance": "222", "polyline": "120.16,30.260;120.16,30.262"]
+        let segments: [[String: Any]] = [
+            ["walking": walk, "bus": ["buslines": [ride]]],
+            ["walking": transfer]
+        ]
+        let route = try XCTUnwrap(AMapRouteParser.transitRoute(
+            ["segments": segments], index: 0,
+            origin: .init(latitude: 30.25, longitude: 120.16),
+            destination: .init(latitude: 30.262, longitude: 120.16)
+        ))
+        let engine = NavigationEngine(route: route)
+        XCTAssertEqual(route.segments.count, 3)
+        var previous = 0
+        for (index, segment) in route.segments.enumerated() {
+            let start = try XCTUnwrap(segment.coordinates.first)
+            let progress = engine.progress(from: start.coordinate, previousStepIndex: previous)
+            XCTAssertEqual(progress.stepIndex, index)
+            XCTAssertEqual(progress.distanceToManeuverMeters, route.steps[index].distanceMeters, accuracy: 5)
+            XCTAssertFalse(progress.hasArrived)
+            previous = progress.stepIndex
+        }
+        let end = try XCTUnwrap(route.coordinates.last)
+        XCTAssertTrue(engine.progress(from: end.coordinate, previousStepIndex: previous).hasArrived)
+    }
+
     func testTransitParserHandlesV3StringCostAndMissingSegments() {
         let json: [String: Any] = [
             "route": [
