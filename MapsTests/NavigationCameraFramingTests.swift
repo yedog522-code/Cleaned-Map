@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import QuartzCore
 import SwiftUI
 import XCTest
 @testable import Maps
@@ -179,5 +180,121 @@ final class NavigationCameraFramingTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(targetY, bounds.top)
         XCTAssertLessThanOrEqual(targetY, bounds.bottom)
+    }
+
+    func testArrowPerspectiveIsFlatAtZeroPitchAndDeepensWithPitch() {
+        let size = CGSize(width: 34, height: 34)
+        let center = CGPoint(x: 17, y: 17)
+        let top = CGPoint(x: 17, y: 0)
+        let bottom = CGPoint(x: 17, y: 34)
+        let left = CGPoint(x: 0, y: 17)
+        let right = CGPoint(x: 34, y: 17)
+
+        // Pitch 0: pure in-plane rotation, no foreshortening or perspective.
+        for point in [top, bottom, left, right] {
+            let projected = NavigationArrowPerspective.project(point, in: size, headingDegrees: 0, pitchDegrees: 0)
+            XCTAssertEqual(projected.x, point.x, accuracy: 0.0001)
+            XCTAssertEqual(projected.y, point.y, accuracy: 0.0001)
+        }
+        let rotatedAtZero = NavigationArrowPerspective.project(top, in: size, headingDegrees: 90, pitchDegrees: 0)
+        XCTAssertEqual(rotatedAtZero.x, 34, accuracy: 0.0001)
+        XCTAssertEqual(rotatedAtZero.y, 17, accuracy: 0.0001)
+
+        // The circular base becomes an ellipse: horizontal radius stays 17
+        // while the vertical extent shrinks and near-edge perspective grows.
+        let flatLeft = NavigationArrowPerspective.project(left, in: size, headingDegrees: 0, pitchDegrees: 55)
+        let flatRight = NavigationArrowPerspective.project(right, in: size, headingDegrees: 0, pitchDegrees: 55)
+        XCTAssertEqual(flatLeft.x, 0, accuracy: 0.001)
+        XCTAssertEqual(flatRight.x, 34, accuracy: 0.001)
+
+        var previousVerticalExtent = 34.0
+        var previousAsymmetry = 1.0
+        for pitch in [20.0, 55.0, 75.0] {
+            let pTop = NavigationArrowPerspective.project(top, in: size, headingDegrees: 0, pitchDegrees: pitch)
+            let pBottom = NavigationArrowPerspective.project(bottom, in: size, headingDegrees: 0, pitchDegrees: pitch)
+            let topExtent = center.y - pTop.y
+            let bottomExtent = pBottom.y - center.y
+            let verticalExtent = topExtent + bottomExtent
+            XCTAssertLessThan(verticalExtent, previousVerticalExtent)
+            XCTAssertGreaterThan(verticalExtent, 0)
+            XCTAssertGreaterThan(bottomExtent, topExtent, "Near edge should appear larger than far edge")
+            let asymmetry = bottomExtent / topExtent
+            XCTAssertGreaterThan(asymmetry, previousAsymmetry)
+            previousVerticalExtent = verticalExtent
+            previousAsymmetry = asymmetry
+        }
+    }
+
+    func testArrowHeadingRotatesInGroundPlaneBeforePerspective() {
+        let size = CGSize(width: 34, height: 34)
+        let center = CGPoint(x: 17, y: 17)
+        let nose = CGPoint(x: 17, y: 0)
+        let pitch = NavigationCameraFraming.threeDPitch
+
+        // Heading 90 points east in the ground plane. Because that direction
+        // lies on the tilt axis it keeps its full length after pitching.
+        let east = NavigationArrowPerspective.project(nose, in: size, headingDegrees: 90, pitchDegrees: pitch)
+        XCTAssertEqual(east.x, center.x + 17, accuracy: 0.001)
+        XCTAssertEqual(east.y, center.y, accuracy: 0.001)
+
+        // Heading 0 points north: foreshortened by cos(pitch) and far-side perspective.
+        let north = NavigationArrowPerspective.project(nose, in: size, headingDegrees: 0, pitchDegrees: pitch)
+        let northLength = center.y - north.y
+        let radians = pitch * .pi / 180
+        let expected = 17 * cos(radians) * (200 / (200 + 17 * sin(radians)))
+        XCTAssertEqual(northLength, expected, accuracy: 0.01)
+        XCTAssertLessThan(northLength, 17 * cos(radians))
+
+        // Rotating after perspective would have shortened the east nose to ~9.75pt.
+        XCTAssertEqual(east.x - center.x, 17, accuracy: 0.001)
+        XCTAssertGreaterThan(east.x - center.x, northLength + 5)
+    }
+
+    func testArrowTransformMatchesGroundPlaneProjection() {
+        let size = CGSize(width: 34, height: 34)
+        let points = [
+            CGPoint(x: 17, y: 0),
+            CGPoint(x: 34, y: 17),
+            CGPoint(x: 0, y: 34),
+            CGPoint(x: 8, y: 6)
+        ]
+        for heading in [0.0, 45.0, 137.0, 270.0] {
+            for pitch in [0.0, 25.0, 55.0, 75.0] {
+                let transform = NavigationArrowPerspective.transform(
+                    size: size,
+                    headingDegrees: heading,
+                    pitchDegrees: pitch
+                )
+                for point in points {
+                    let matrixPoint = apply(transform, to: point)
+                    let analytic = NavigationArrowPerspective.project(
+                        point,
+                        in: size,
+                        headingDegrees: heading,
+                        pitchDegrees: pitch
+                    )
+                    XCTAssertEqual(matrixPoint.x, analytic.x, accuracy: 0.001)
+                    XCTAssertEqual(matrixPoint.y, analytic.y, accuracy: 0.001)
+                }
+            }
+        }
+
+        let flat = NavigationArrowPerspective.transform(size: size, headingDegrees: 45, pitchDegrees: 0)
+        XCTAssertEqual(flat.m14, 0, accuracy: 0.000001)
+        XCTAssertEqual(flat.m24, 0, accuracy: 0.000001)
+        XCTAssertEqual(flat.m44, 1, accuracy: 0.000001)
+        XCTAssertEqual(NavigationArrowPerspective.clampedPitch(0), 0)
+        XCTAssertEqual(NavigationArrowPerspective.clampedPitch(-10), 0)
+        XCTAssertEqual(NavigationArrowPerspective.clampedPitch(.nan), 0)
+        XCTAssertEqual(NavigationArrowPerspective.clampedPitch(200), NavigationArrowPerspective.maximumPitch)
+    }
+
+    private func apply(_ transform: CATransform3D, to point: CGPoint) -> CGPoint {
+        let x = point.x
+        let y = point.y
+        let xp = x * transform.m11 + y * transform.m21 + transform.m41
+        let yp = x * transform.m12 + y * transform.m22 + transform.m42
+        let wp = x * transform.m14 + y * transform.m24 + transform.m44
+        return CGPoint(x: xp / wp, y: yp / wp)
     }
 }

@@ -110,11 +110,31 @@ private struct NavigationHeadingArrowView: View {
     let course: CLLocationDirection?
 
     var body: some View {
-        // Subscribe here so heading changes only invalidate the arrow.
+        // Subscribe here so heading and pitch changes only invalidate the arrow.
         let heading = NavigationHeadingArrow.preferredHeading(
             compass: compass ?? session.locationService.headingDegrees,
             course: course ?? session.locationService.courseDegrees
         )
+        let rotation = NavigationHeadingArrow.rotationDegrees(
+            userHeading: heading,
+            mapHeading: session.mapCameraHeading
+        )
+        NavigationArrowPuck(
+            headingDegrees: rotation,
+            pitchDegrees: session.mapCameraPitch
+        )
+        .accessibilityLabel("当前位置朝向")
+    }
+}
+
+/// Navigation puck that lies on the map surface in 3D. Heading rotates in the
+/// ground plane first, then the camera pitch tilts and foreshortens the puck.
+/// At pitch 0 it reduces to the original flat, rotated puck.
+struct NavigationArrowPuck: View {
+    let headingDegrees: Double
+    let pitchDegrees: Double
+
+    var body: some View {
         Image(systemName: "location.north.fill")
             .font(.system(size: 18, weight: .bold))
             .foregroundStyle(.white)
@@ -122,8 +142,38 @@ private struct NavigationHeadingArrowView: View {
             .background(Circle().fill(MapsTheme.blue))
             .overlay(Circle().stroke(.white, lineWidth: 2))
             .shadow(color: .black.opacity(0.22), radius: 4, y: 1)
-            .rotationEffect(.degrees(NavigationHeadingArrow.rotationDegrees(userHeading: heading, mapHeading: session.mapCameraHeading)))
-            .accessibilityLabel("当前位置朝向")
+            .modifier(
+                NavigationArrowGroundPerspective(
+                    headingDegrees: headingDegrees,
+                    pitchDegrees: pitchDegrees
+                )
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// Rotates the puck in the ground plane, then applies the pitched-camera
+/// perspective around the puck center so the annotation anchor stays put.
+private struct NavigationArrowGroundPerspective: GeometryEffect {
+    var headingDegrees: Double
+    var pitchDegrees: Double
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(headingDegrees, pitchDegrees) }
+        set {
+            headingDegrees = newValue.first
+            pitchDegrees = newValue.second
+        }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(
+            NavigationArrowPerspective.transform(
+                size: size,
+                headingDegrees: headingDegrees,
+                pitchDegrees: pitchDegrees
+            )
+        )
     }
 }
 

@@ -232,6 +232,36 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(NavigationMapPerspective.threeD.title, "3D")
     }
 
+    func testNavigationTracksActualCameraPitchForGroundArrow() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        XCTAssertEqual(session.mapCameraPitch, NavigationCameraFraming.threeDPitch, accuracy: 0.1)
+
+        let base = try XCTUnwrap(session.cameraPosition.camera)
+        session.userDidPanMap()
+        session.updateMapCamera(
+            MapCamera(centerCoordinate: base.centerCoordinate, distance: 900, heading: base.heading, pitch: 32)
+        )
+        XCTAssertEqual(session.mapCameraPitch, 32, accuracy: 0.1)
+
+        session.updateMapCamera(
+            MapCamera(centerCoordinate: base.centerCoordinate, distance: 900, heading: base.heading, pitch: 0)
+        )
+        XCTAssertEqual(session.mapCameraPitch, 0, accuracy: 0.001)
+
+        session.setNavigationPerspective(.twoD)
+        XCTAssertEqual(session.mapCameraPitch, 0, accuracy: 0.001)
+        session.setNavigationPerspective(.threeD)
+        XCTAssertEqual(session.mapCameraPitch, NavigationCameraFraming.threeDPitch, accuracy: 0.1)
+
+        session.userDidPanMap()
+        session.updateMapCamera(
+            MapCamera(centerCoordinate: base.centerCoordinate, distance: 900, heading: base.heading, pitch: 41)
+        )
+        XCTAssertEqual(session.mapCameraPitch, 41, accuracy: 0.1)
+        session.setNavigationPerspective(.twoD)
+        XCTAssertEqual(session.mapCameraPitch, 0, accuracy: 0.001)
+    }
+
     func testNavigationPerspectiveSwitchesPitchImmediately() async throws {
         let session = try await navigatingSession(mode: .driving)
         XCTAssertEqual(session.navigationPerspective, .threeD)
