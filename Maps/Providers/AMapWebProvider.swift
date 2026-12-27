@@ -62,14 +62,24 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
+        var canRequestAddress = true
         if let poiId = suggestion.poiId, !poiId.isEmpty, poiId != "[]" {
-            if let detail = try? await placeDetail(id: poiId) {
+            do {
+                let detail = try await placeDetail(id: poiId)
+                try Task.checkCancellation()
                 return POIIconResolver.carryingSuggestionCategory(detail, from: suggestion)
+            } catch {
+                try Task.checkCancellation()
+                if MapDataError.shouldPauseLookups(error) {
+                    // Keep a known pin usable without another network request.
+                    guard suggestion.point != nil, !(error is CancellationError) else { throw error }
+                    canRequestAddress = false
+                }
             }
-            try Task.checkCancellation()
         }
         if let point = suggestion.point {
-            var place = (try? await reverseGeocode(point.coordinate)) ?? Place.fromCoordinate(point.coordinate, name: suggestion.title)
+            let nearbyPlace = canRequestAddress ? (try? await reverseGeocode(point.coordinate)) : nil
+            var place = nearbyPlace ?? Place.fromCoordinate(point.coordinate, name: suggestion.title)
             try Task.checkCancellation()
             // Reverse geocoding may describe an unrelated nearby POI.
             if place.poiId == nil || place.poiId != suggestion.poiId {
@@ -224,7 +234,11 @@ final class AMapWebProvider: MapDataProvider {
         try Task.checkCancellation()
         var destPlace = destination
         if destPlace.cityCode == nil {
-            destPlace = (try? await reverseGeocode(destination.coordinate)) ?? destination
+            do {
+                destPlace = try await reverseGeocode(destination.coordinate)
+            } catch {
+                if MapDataError.shouldPauseLookups(error) { throw error }
+            }
             try Task.checkCancellation()
         }
         let originGcj = CoordinateTransform.wgs84ToGcj02(origin)
@@ -242,11 +256,9 @@ final class AMapWebProvider: MapDataProvider {
                     destAdcode: destPlace.adCode
                 )
                 if !planned.isEmpty { return planned }
-            } catch is CancellationError {
-                throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                if MapDataError.isOffline(error) { throw error }
+                if MapDataError.shouldPauseLookups(error) { throw error }
                 // Fall through to the v3 integrated transit API.
             }
         }
@@ -334,14 +346,14 @@ final class AMapWebProvider: MapDataProvider {
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 429 { throw MapDataError.amap("高德接口请求过于频繁，请稍后重试。") }
+            if http.statusCode == 429 { throw MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。") }
             throw MapDataError.network("高德服务暂时无法连接，请稍后重试。")
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MapDataError.network("高德返回了无法解析的数据")
         }
         guard AMapJSON.statusOK(json) else {
-            throw MapDataError.amap(AMapJSON.infoMessage(json))
+            throw AMapJSON.serviceError(json)
         }
         return json
     }

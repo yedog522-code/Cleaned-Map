@@ -281,6 +281,71 @@ final class AMapRouteParserTests: XCTestCase {
         XCTAssertEqual(places[0].coordinate.longitude, wgs.longitude, accuracy: 0.000001)
     }
 
+    @MainActor
+    func testTransitRateLimitDoesNotTriggerV3Fallback() async throws {
+        try await withLimitedProvider { provider, _ in
+            let origin = CLLocationCoordinate2D(latitude: 30.25, longitude: 120.16)
+            let destination = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18))
+            do {
+                _ = try await provider.routes(from: origin, to: destination, mode: .transit)
+                XCTFail("The v5 rate limit should end this request")
+            } catch {
+                XCTAssertTrue(MapDataError.shouldPauseLookups(error))
+                let message = MapSession.routeFailureMessage(
+                    error: error, origin: origin, mode: .transit, dataSource: .appleMapKit, hasAMapKey: true
+                )
+                XCTAssertTrue(message.contains("过于频繁"), message)
+            }
+        }
+    }
+
+    @MainActor
+    func testLimitedPlaceDetailKeepsTheKnownPinWithoutCallingReverseGeocode() async throws {
+        try await withLimitedProvider { provider, _ in
+            let point = GeoPoint(latitude: 30.25, longitude: 120.16)
+            let suggestion = SearchSuggestion(
+                id: "station", title: "车站", subtitle: "杭州", point: point,
+                poiId: "B0001", categoryCode: "150500"
+            )
+            let resolved = try await provider.resolve(suggestion, near: nil)
+            XCTAssertEqual(resolved.point, point)
+            XCTAssertEqual(resolved.address, suggestion.subtitle)
+            XCTAssertEqual(resolved.categoryCode, suggestion.categoryCode)
+            XCTAssertNil(resolved.cityCode, "An extra reverse-geocode request would have filled cityCode")
+        }
+    }
+
+    @MainActor
+    func testAMapLimitsStopSavedPlaceRequestsButAllowALaterRetry() async throws {
+        try await withLimitedProvider { provider, library in
+            library.addRecent(.fromCoordinate(.init(latitude: 30.25, longitude: 120.16), name: "甲"))
+            library.addRecent(.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "乙"))
+            let first = try XCTUnwrap(library.recents.first)
+            for _ in 0..<2 {
+                var ids: [String] = []
+                await library.backfillMissingCategories { place in
+                    ids.append(place.id)
+                    return try await provider.lookupStructuredCategory(for: place)
+                }
+                XCTAssertEqual(ids, [first.id])
+            }
+        }
+    }
+
+    @MainActor
+    private func withLimitedProvider(_ test: (AMapWebProvider, LibraryStore) async throws -> Void) async throws {
+        let suite = "maps.amap.limits.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+        settings.setAMapKey("fixture")
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LimitedFixtureProtocol.self]
+        let http = URLSession(configuration: config)
+        defer { http.invalidateAndCancel() }
+        try await test(AMapWebProvider(settings: settings, session: http), LibraryStore(defaults: defaults))
+    }
+
     func testPOIParserFallsBackToTypeWhenTypecodeIsEmpty() {
         let pois: [[String: Any]] = [
             [
@@ -380,6 +445,46 @@ final class AMapRouteParserTests: XCTestCase {
         let resolved = try await provider.resolve(suggestion, near: nil)
         XCTAssertEqual(resolved.categoryCode, "100101")
         XCTAssertEqual(POIIconResolver.style(for: resolved).kind, "hotel")
+    }
+}
+
+private final class LimitedFixtureProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, url.host == "restapi.amap.com" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let status: Int
+        let json: String
+        switch url.path {
+        case "/v3/geocode/regeo":
+            status = 200
+            json = #"{"status":"1","regeocode":{"addressComponent":{"citycode":"0571"}}}"#
+        case "/v5/direction/transit/integrated":
+            status = 429
+            json = "{}"
+        case "/v5/place/detail":
+            status = 200
+            json = #"{"status":"0","info":"ACCESS_TOO_FREQUENT"}"#
+        case "/v5/place/around":
+            status = 200
+            json = #"{"status":"0","info":"DAILY_QUERY_OVER_LIMIT"}"#
+        default:
+            XCTFail("Unexpected follow-up call to \(url.path)")
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }
 

@@ -104,23 +104,22 @@ enum AMapJSON {
         return false
     }
 
-    static func infoMessage(_ json: [String: Any]) -> String {
-        let info = string(json["info"]) ?? "高德服务请求失败"
-        switch info {
+    static func serviceError(_ json: [String: Any]) -> MapDataError {
+        switch string(json["info"]) {
         case "INVALID_USER_KEY":
-            return "高德 Key 无效，请检查是否为 Web 服务类型的 API Key。"
+            return .amap("高德 Key 无效，请检查是否为 Web 服务类型的 API Key。")
         case "USER_KEY_RECYCLED":
-            return "高德 Key 已被回收，请重新申请。"
+            return .amap("高德 Key 已被回收，请重新申请。")
         case "DAILY_QUERY_OVER_LIMIT":
-            return "高德 Key 今日调用量已达上限。"
+            return .amapRateLimited("高德 Key 今日调用量已达上限。")
         case "ACCESS_TOO_FREQUENT":
-            return "高德接口请求过于频繁，请稍后再试。"
+            return .amapRateLimited("高德接口请求过于频繁，请稍后再试。")
         case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
-            return "高德数字签名校验失败。"
+            return .amap("高德数字签名校验失败。")
         case "SERVICE_NOT_AVAILABLE":
-            return "高德服务暂不可用。"
+            return .amap("高德服务暂不可用。")
         default:
-            return "高德服务暂时无法完成请求，请稍后重试。"
+            return .amap("高德服务暂时无法完成请求，请稍后重试。")
         }
     }
 }

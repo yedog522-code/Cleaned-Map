@@ -381,6 +381,7 @@ enum FrequentAssignmentTarget: Equatable, Identifiable {
 enum MapDataError: LocalizedError {
     case missingAMapKey
     case amap(String)
+    case amapRateLimited(String)
     case noResults
     case transitUnavailable
     case locationUnavailable
@@ -398,8 +399,10 @@ enum MapDataError: LocalizedError {
     }
 
     static func shouldPauseLookups(_ error: Error) -> Bool {
-        if case .throttled = searchFailure(error) { return true }
-        return isOffline(error) || error is CancellationError
+        switch searchFailure(error) {
+        case .throttled, .amapRateLimited, .missingAMapKey: return true
+        default: return isOffline(error) || error is CancellationError
+        }
     }
 
     static func searchFailure(_ error: Error) -> MapDataError {
@@ -422,7 +425,7 @@ enum MapDataError: LocalizedError {
         switch self {
         case .missingAMapKey:
             return "尚未填写高德 Web 服务 API Key。请点击右上角头像，在设置中粘贴 Key。"
-        case .amap(let message):
+        case .amap(let message), .amapRateLimited(let message):
             return message
         case .noResults:
             return "没有找到相关地点，请移动地图或换个关键词后重试。"

@@ -822,17 +822,19 @@ final class MapSession {
     ) -> String {
         let failure = amapFallbackError ?? error
         let usingAMap = amapFallbackError != nil || dataSource == .amap || (mode == .transit && hasAMapKey)
-        if case .missingAMapKey = failure as? MapDataError {
-            return MapDataError.missingAMapKey.localizedDescription
+        if let providerError = failure as? MapDataError {
+            switch providerError {
+            case .missingAMapKey, .amap, .amapRateLimited, .network:
+                return providerError.localizedDescription
+            default: break
+            }
         }
-        if case .amap(let message) = failure as? MapDataError { return message }
         if MapDataError.isOffline(failure) {
             return "当前网络不可用，请联网后重试。"
         }
         if (failure as NSError).domain == NSURLErrorDomain {
             return "暂时无法规划路线，请检查网络后重试。"
         }
-        if case .network(let message) = failure as? MapDataError { return message }
         if mode == .transit && !usingAMap {
             return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
         }
