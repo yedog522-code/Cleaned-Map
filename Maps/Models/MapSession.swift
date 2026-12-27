@@ -31,6 +31,7 @@ final class MapSession {
     var navigationPerspective: NavigationMapPerspective = .threeD
     var showNavigationRouteDetails = false
     var mapCameraHeading: CLLocationDirection = 0
+    var mapCameraPitch: Double = 0
     @ObservationIgnored private var navigationCamera: MapCamera?
     var panel: AppPanel = .home
     var detent: SheetDetent = .collapsed
@@ -352,9 +353,12 @@ final class MapSession {
         guard panel == .navigation else { return }
         if followMode != .none {
             applyNavigationCamera()
-        } else if var camera = cameraPosition.camera ?? navigationCamera {
-            camera.pitch = perspective.pitch
-            cameraPosition = .camera(camera)
+        } else {
+            mapCameraPitch = NavigationArrowPerspective.clampedPitch(perspective.pitch)
+            if var camera = cameraPosition.camera ?? navigationCamera {
+                camera.pitch = perspective.pitch
+                cameraPosition = .camera(camera)
+            }
         }
     }
 
@@ -364,6 +368,18 @@ final class MapSession {
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
         }
         updateMapCameraHeading(camera.heading)
+        updateMapCameraPitch(camera.pitch)
+    }
+
+    func updateMapCameraPitch(_ pitch: Double) {
+        guard pitch.isFinite else { return }
+        let clamped = NavigationArrowPerspective.clampedPitch(pitch)
+        if clamped == 0 {
+            if mapCameraPitch != 0 { mapCameraPitch = 0 }
+            return
+        }
+        guard abs(clamped - mapCameraPitch) > 0.05 else { return }
+        mapCameraPitch = clamped
     }
 
     func updateMapCameraHeading(_ heading: CLLocationDirection) {
@@ -1016,6 +1032,7 @@ final class MapSession {
         navigationProgress = nil
         navigationCamera = nil
         navigationEngine = nil
+        mapCameraPitch = 0
         cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
@@ -1176,6 +1193,7 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
+        mapCameraPitch = NavigationArrowPerspective.clampedPitch(framed.pitch)
         if cameraPosition.camera != framed { cameraPosition = .camera(framed) }
     }
 

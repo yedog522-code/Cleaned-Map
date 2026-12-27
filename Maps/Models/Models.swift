@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import MapKit
+import QuartzCore
 import SwiftUI
 
 
@@ -186,6 +187,97 @@ enum NavigationHeadingArrow {
         if let compass, compass.isFinite, compass >= 0 { return compass }
         if let course, course.isFinite, course >= 0 { return course }
         return nil
+    }
+}
+
+/// Projects the navigation puck as if it lies flat on the map surface.
+///
+/// The compass rotation happens in the ground plane first. Camera pitch then
+/// tips that plane around the screen's horizontal axis: the far half recedes
+/// and shrinks, the near half comes forward and widens. At pitch 0 the result
+/// is a pure in-plane rotation, so the 2D puck keeps its original appearance.
+enum NavigationArrowPerspective {
+    /// MapKit's usable pitch stays below 80 degrees; clamping avoids collapsing
+    /// the puck to a line during manual tilts.
+    static let maximumPitch: Double = 75
+    /// Virtual camera distance in points for the 34pt puck. Small enough that
+    /// near-edge perspective reads clearly, large enough to avoid distortion.
+    static let cameraDistance: CGFloat = 200
+
+    static func clampedPitch(_ pitch: Double) -> Double {
+        guard pitch.isFinite, pitch > 0 else { return 0 }
+        return min(pitch, maximumPitch)
+    }
+
+    static func transform(
+        size: CGSize,
+        headingDegrees: Double,
+        pitchDegrees: Double,
+        cameraDistance: CGFloat = cameraDistance
+    ) -> CATransform3D {
+        guard size.width > 0, size.height > 0 else { return CATransform3DIdentity }
+        let heading = headingDegrees.isFinite ? headingDegrees : 0
+        let pitch = clampedPitch(pitchDegrees)
+        let cx = size.width / 2
+        let cy = size.height / 2
+        let theta = CGFloat(heading * .pi / 180)
+        let phi = CGFloat(pitch * .pi / 180)
+
+        var transform = CATransform3DIdentity
+        // Pivot around the puck center so the annotation anchor never drifts.
+        transform = CATransform3DConcat(
+            transform,
+            CATransform3DTranslate(CATransform3DIdentity, -cx, -cy, 0)
+        )
+        // 1. Ground-plane rotation (positive is clockwise, matching compass heading).
+        transform = CATransform3DConcat(
+            transform,
+            CATransform3DRotate(CATransform3DIdentity, theta, 0, 0, 1)
+        )
+        // 2. Pitch the ground away from the viewer, then apply perspective.
+        if pitch > 0 {
+            transform = CATransform3DConcat(
+                transform,
+                CATransform3DRotate(CATransform3DIdentity, phi, 1, 0, 0)
+            )
+            var perspective = CATransform3DIdentity
+            perspective.m34 = -1 / max(cameraDistance, 1)
+            transform = CATransform3DConcat(transform, perspective)
+        }
+        return CATransform3DConcat(
+            transform,
+            CATransform3DTranslate(CATransform3DIdentity, cx, cy, 0)
+        )
+    }
+
+    /// Analytic equivalent of `transform` for tests and hit checks.
+    static func project(
+        _ point: CGPoint,
+        in size: CGSize,
+        headingDegrees: Double,
+        pitchDegrees: Double,
+        cameraDistance: CGFloat = cameraDistance
+    ) -> CGPoint {
+        guard size.width > 0, size.height > 0 else { return point }
+        let heading = headingDegrees.isFinite ? headingDegrees : 0
+        let pitch = clampedPitch(pitchDegrees)
+        let cx = Double(size.width / 2)
+        let cy = Double(size.height / 2)
+        let px = Double(point.x) - cx
+        let py = Double(point.y) - cy
+        let theta = heading * .pi / 180
+        let phi = pitch * .pi / 180
+
+        // Rotate in the ground plane before any pitch foreshortening.
+        let groundX = px * cos(theta) - py * sin(theta)
+        let groundDown = px * sin(theta) + py * cos(theta)
+        let depth = groundDown * sin(phi)
+        let distance = Double(max(cameraDistance, 1))
+        let scale = distance / (distance - depth)
+        return CGPoint(
+            x: cx + groundX * scale,
+            y: cy + groundDown * cos(phi) * scale
+        )
     }
 }
 
