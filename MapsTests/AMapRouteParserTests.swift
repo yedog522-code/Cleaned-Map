@@ -283,7 +283,8 @@ final class AMapRouteParserTests: XCTestCase {
 
     @MainActor
     func testTransitRateLimitDoesNotTriggerV3Fallback() async throws {
-        try await withLimitedProvider { provider, _ in
+        let limits = ["HTTP_429", "QPS_HAS_EXCEEDED_THE_LIMIT", "CQPS_HAS_EXCEEDED_THE_LIMIT"]
+        try await withLimitedProvider(limits) { provider, _ in
             let origin = CLLocationCoordinate2D(latitude: 30.25, longitude: 120.16)
             let destination = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18))
             do {
@@ -301,7 +302,8 @@ final class AMapRouteParserTests: XCTestCase {
 
     @MainActor
     func testLimitedPlaceDetailKeepsTheKnownPinWithoutCallingReverseGeocode() async throws {
-        try await withLimitedProvider { provider, _ in
+        let limits = ["ACCESS_TOO_FREQUENT", "CKQPS_HAS_EXCEEDED_THE_LIMIT", "CUQPS_HAS_EXCEEDED_THE_LIMIT"]
+        try await withLimitedProvider(limits) { provider, _ in
             let point = GeoPoint(latitude: 30.25, longitude: 120.16)
             let suggestion = SearchSuggestion(
                 id: "station", title: "车站", subtitle: "杭州", point: point,
@@ -317,7 +319,8 @@ final class AMapRouteParserTests: XCTestCase {
 
     @MainActor
     func testAMapLimitsStopSavedPlaceRequestsButAllowALaterRetry() async throws {
-        try await withLimitedProvider { provider, library in
+        let limits = ["DAILY_QUERY_OVER_LIMIT", "USER_DAILY_QUERY_OVER_LIMIT", "ABROAD_DAILY_QUERY_OVER_LIMIT"]
+        try await withLimitedProvider(limits) { provider, library in
             library.addRecent(.fromCoordinate(.init(latitude: 30.25, longitude: 120.16), name: "甲"))
             library.addRecent(.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "乙"))
             let first = try XCTUnwrap(library.recents.first)
@@ -333,17 +336,22 @@ final class AMapRouteParserTests: XCTestCase {
     }
 
     @MainActor
-    private func withLimitedProvider(_ test: (AMapWebProvider, LibraryStore) async throws -> Void) async throws {
-        let suite = "maps.amap.limits.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
-        settings.setAMapKey("fixture")
-        let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [LimitedFixtureProtocol.self]
-        let http = URLSession(configuration: config)
-        defer { http.invalidateAndCancel() }
-        try await test(AMapWebProvider(settings: settings, session: http), LibraryStore(defaults: defaults))
+    private func withLimitedProvider(
+        _ limits: [String], _ test: (AMapWebProvider, LibraryStore) async throws -> Void
+    ) async throws {
+        for info in limits {
+            let suite = "maps.amap.limits.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+            settings.setAMapKey("fixture")
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [LimitedFixtureProtocol.self]
+            config.httpAdditionalHeaders = ["X-Fixture-Info": info]
+            let http = URLSession(configuration: config)
+            defer { http.invalidateAndCancel() }
+            try await test(AMapWebProvider(settings: settings, session: http), LibraryStore(defaults: defaults))
+        }
     }
 
     func testPOIParserFallsBackToTypeWhenTypecodeIsEmpty() {
@@ -464,15 +472,14 @@ private final class LimitedFixtureProtocol: URLProtocol {
         case "/v3/geocode/regeo":
             status = 200
             json = #"{"status":"1","regeocode":{"addressComponent":{"citycode":"0571"}}}"#
-        case "/v5/direction/transit/integrated":
-            status = 429
-            json = "{}"
-        case "/v5/place/detail":
-            status = 200
-            json = #"{"status":"0","info":"ACCESS_TOO_FREQUENT"}"#
-        case "/v5/place/around":
-            status = 200
-            json = #"{"status":"0","info":"DAILY_QUERY_OVER_LIMIT"}"#
+        case "/v5/direction/transit/integrated", "/v5/place/detail", "/v5/place/around":
+            guard let info = request.value(forHTTPHeaderField: "X-Fixture-Info") else {
+                XCTFail("Missing limit fixture")
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            status = info == "HTTP_429" ? 429 : 200
+            json = status == 429 ? "{}" : #"{"status":"0","info":"\#(info)"}"#
         default:
             XCTFail("Unexpected follow-up call to \(url.path)")
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))

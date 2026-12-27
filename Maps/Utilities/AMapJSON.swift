@@ -105,14 +105,25 @@ enum AMapJSON {
     }
 
     static func serviceError(_ json: [String: Any]) -> MapDataError {
-        switch string(json["info"]) {
+        // AMap may omit info. Its Web Service table also defines 10015 as a per-server QPS limit.
+        switch string(json["info"]) ?? string(json["infocode"]) {
         case "INVALID_USER_KEY":
             return .amap("高德 Key 无效，请检查是否为 Web 服务类型的 API Key。")
         case "USER_KEY_RECYCLED":
             return .amap("高德 Key 已被回收，请重新申请。")
-        case "DAILY_QUERY_OVER_LIMIT":
+        case "DAILY_QUERY_OVER_LIMIT", "10003":
             return .amapRateLimited("高德 Key 今日调用量已达上限。")
-        case "ACCESS_TOO_FREQUENT":
+        case "USER_DAILY_QUERY_OVER_LIMIT", "10044":
+            return .amapRateLimited("高德账号今日调用量已达上限。")
+        case "ABROAD_DAILY_QUERY_OVER_LIMIT", "10029", "USER_ABROAD_DAILY_QUERY_OVER_LIMIT", "10045":
+            return .amapRateLimited("高德海外服务调用量已达上限。")
+        case "IP_QUERY_OVER_LIMIT", "10010":
+            return .amapRateLimited("当前 IP 的高德访问量已达上限。")
+        case "ACCESS_TOO_FREQUENT", "10004",
+             "QPS_HAS_EXCEEDED_THE_LIMIT", "10014", "GATEWAY_TIMEOUT", "10015",
+             "CQPS_HAS_EXCEEDED_THE_LIMIT", "10019",
+             "CKQPS_HAS_EXCEEDED_THE_LIMIT", "10020",
+             "CUQPS_HAS_EXCEEDED_THE_LIMIT", "10021":
             return .amapRateLimited("高德接口请求过于频繁，请稍后再试。")
         case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
             return .amap("高德数字签名校验失败。")

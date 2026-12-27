@@ -59,4 +59,40 @@ final class AMapJSONTests: XCTestCase {
         XCTAssertFalse(AMapJSON.statusOK(["status": [] as [Any]]))
         XCTAssertFalse(AMapJSON.statusOK(["status": "0"]))
     }
+
+    func testQuotaErrorsPauseLookupsByNameOrCode() {
+        let limits = [
+            (10003, "DAILY_QUERY_OVER_LIMIT"),
+            (10004, "ACCESS_TOO_FREQUENT"),
+            (10010, "IP_QUERY_OVER_LIMIT"),
+            (10014, "QPS_HAS_EXCEEDED_THE_LIMIT"),
+            (10015, "GATEWAY_TIMEOUT"),
+            (10019, "CQPS_HAS_EXCEEDED_THE_LIMIT"),
+            (10020, "CKQPS_HAS_EXCEEDED_THE_LIMIT"),
+            (10021, "CUQPS_HAS_EXCEEDED_THE_LIMIT"),
+            (10029, "ABROAD_DAILY_QUERY_OVER_LIMIT"),
+            (10044, "USER_DAILY_QUERY_OVER_LIMIT"),
+            (10045, "USER_ABROAD_DAILY_QUERY_OVER_LIMIT")
+        ]
+        for (code, info) in limits {
+            let responses: [[String: Any]] = [
+                ["info": info], ["infocode": String(code)], ["info": [], "infocode": code]
+            ]
+            for response in responses {
+                let error = AMapJSON.serviceError(response)
+                guard case .amapRateLimited = error else {
+                    XCTFail("Expected a quota error for \(response)")
+                    continue
+                }
+                XCTAssertTrue(MapDataError.shouldPauseLookups(error), info)
+            }
+        }
+    }
+
+    func testOrdinaryServiceErrorsStillAllowFallback() {
+        for info in ["INVALID_USER_KEY", "INVALID_PARAMS", "SERVER_IS_BUSY", "OVER_DIRECTION_RANGE", "UNKNOWN_LIMIT"] {
+            XCTAssertFalse(MapDataError.shouldPauseLookups(AMapJSON.serviceError(["info": info])), info)
+        }
+        XCTAssertFalse(MapDataError.shouldPauseLookups(AMapJSON.serviceError(["infocode": "10016"])))
+    }
 }
