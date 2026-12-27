@@ -162,15 +162,20 @@ final class LibraryStore {
         categoryLookupCache.removeAll()
     }
 
+    enum CategoryBackfillResult {
+        case completed, paused
+    }
+
     /// Fetch real MapKit / AMap categories for saved places that still lack `categoryCode`.
     /// Successful lookups and definitive misses are remembered for the session.
     /// Failed or rate-limited lookups stay retryable.
+    @discardableResult
     func backfillMissingCategories(
         lookup: (Place) async throws -> Place?,
         delayNanoseconds: UInt64 = 0,
         shouldApply: () -> Bool = { true }
-    ) async {
-        guard !Task.isCancelled, shouldApply() else { return }
+    ) async -> CategoryBackfillResult {
+        guard !Task.isCancelled, shouldApply() else { return .paused }
         var didUpdate = false
         // Keep accepted updates even if a later lookup is cancelled.
         defer {
@@ -181,7 +186,7 @@ final class LibraryStore {
         }
         var didLookup = false
         for place in savedPlacesNeedingCategory() {
-            guard !Task.isCancelled, shouldApply() else { return }
+            guard !Task.isCancelled, shouldApply() else { return .paused }
             let key = LookupKey(place)
             if let cached = categoryLookupCache[key] {
                 applyCategory(cached.category, code: cached.categoryCode, matching: place)
@@ -190,18 +195,18 @@ final class LibraryStore {
             }
             guard !attemptedCategoryLookups.contains(key) else { continue }
             if didLookup, delayNanoseconds > 0 {
-                do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return }
-                guard !Task.isCancelled, shouldApply() else { return }
+                do { try await Task.sleep(nanoseconds: delayNanoseconds) } catch { return .paused }
+                guard !Task.isCancelled, shouldApply() else { return .paused }
             }
             didLookup = true
             let found: Place?
             do {
                 found = try await lookup(place)
             } catch {
-                if Task.isCancelled || MapDataError.shouldPauseLookups(error) { return }
+                if Task.isCancelled || MapDataError.shouldPauseLookups(error) { return .paused }
                 continue
             }
-            guard !Task.isCancelled, shouldApply() else { return }
+            guard !Task.isCancelled, shouldApply() else { return .paused }
             attemptedCategoryLookups.insert(key)
             guard let found,
                   POIIconResolver.namesMatch(found.name, place.name),
@@ -212,6 +217,7 @@ final class LibraryStore {
             applyCategory(found.category, code: code, matching: place)
             didUpdate = true
         }
+        return .completed
     }
 
     private func savedPlacesNeedingCategory() -> [Place] {

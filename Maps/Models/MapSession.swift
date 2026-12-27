@@ -562,14 +562,17 @@ final class MapSession {
             repeat {
                 guard !Task.isCancelled, self?.provider === provider else { return }
                 self?.categoryBackfillNeedsRerun = false
-                await library.backfillMissingCategories(
+                let result = await library.backfillMissingCategories(
                     lookup: { try await provider.lookupStructuredCategory(for: $0) },
                     delayNanoseconds: 350_000_000,
                     shouldApply: { self?.provider === provider }
                 )
                 // A cancelled task must never clear a replacement task's handle.
                 guard !Task.isCancelled else { return }
+                // After a pause, only a new scheduling event may restart lookups.
+                if result == .paused { break }
             } while self?.categoryBackfillNeedsRerun == true
+            self?.categoryBackfillNeedsRerun = false
             self?.categoryBackfillTask = nil
         }
     }

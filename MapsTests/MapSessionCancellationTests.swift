@@ -23,6 +23,7 @@ final class MockMapProvider: MapDataProvider {
     var searchHandler: ((String) -> [Place])?
     var routeHandler: ((TransportMode) -> [PlannedRoute])?
     var reverseHandler: ((CLLocationCoordinate2D) -> Place)?
+    var savedCategoryHandler: ((Place) throws -> Place?)?
     var suggestionCategoryHandler: ((SearchSuggestion) -> SearchSuggestion)?
     var holdSuggestionCategory = false
     var pendingCategory: CheckedContinuation<SearchSuggestion, Never>?
@@ -65,8 +66,7 @@ final class MockMapProvider: MapDataProvider {
     }
 
     func lookupStructuredCategory(for place: Place) async throws -> Place? {
-        _ = place
-        return nil
+        try savedCategoryHandler?(place)
     }
 
     func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
@@ -156,6 +156,48 @@ final class MapSessionCancellationTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("Timed out waiting for state", file: file, line: line)
+    }
+
+    func testPausedBackfillDropsQueuedRerunButAllowsLaterRetry() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let park = Place.fromCoordinate(hangzhou, name: "公园")
+        let station = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "车站")
+        var requests: [String] = []
+        provider.savedCategoryHandler = { [weak session] place in
+            requests.append(place.id)
+            if requests.count == 1 { session?.toggleFavorite(station) }
+            throw MapDataError.amapRateLimited("请求过于频繁")
+        }
+        session.toggleFavorite(park)
+        try await waitFor { !requests.isEmpty }
+        XCTAssertEqual(requests, [park.id])
+
+        provider.savedCategoryHandler = { place in
+            requests.append(place.id)
+            var found = place
+            found.categoryCode = "110101"
+            return found
+        }
+        session.toggleFavorite(station) // Removing the station schedules a fresh pass for the park.
+        try await waitFor { session.library.favorites.first?.categoryCode == "110101" }
+        XCTAssertEqual(requests, [park.id, park.id])
+    }
+
+    func testCompletedBackfillProcessesPlaceSavedDuringLookup() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let park = Place.fromCoordinate(hangzhou, name: "公园")
+        let station = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18), name: "车站")
+        var requests: [String] = []
+        provider.savedCategoryHandler = { [weak session] place in
+            requests.append(place.id)
+            if requests.count == 1 { session?.toggleFavorite(station) }
+            return nil
+        }
+        session.toggleFavorite(park)
+        try await waitFor { requests.count >= 2 }
+        XCTAssertEqual(requests, [park.id, station.id])
     }
 
     func testResolvingSuggestionKeepsFilledCategoryAfterReverseGeocode() async throws {

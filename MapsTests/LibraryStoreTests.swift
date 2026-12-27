@@ -287,7 +287,8 @@ final class LibraryStoreTests: XCTestCase {
                 return old
             }
         }
-        await task.value
+        let result = await task.value
+        XCTAssertEqual(result, .paused)
         XCTAssertNil(store.recents.first?.categoryCode)
         await store.backfillMissingCategories { place in
             var current = place
@@ -322,12 +323,14 @@ final class LibraryStoreTests: XCTestCase {
         store.addRecent(.fromCoordinate(.init(latitude: 30.27, longitude: 120.15)))
         store.addRecent(.fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
         var count = 0
-        await store.backfillMissingCategories { _ in
+        let limited = await store.backfillMissingCategories { _ in
             count += 1
             throw MapDataError.throttled
         }
+        XCTAssertEqual(limited, .paused)
         XCTAssertEqual(count, 1)
-        await store.backfillMissingCategories { _ in count += 1; return nil }
+        let retry = await store.backfillMissingCategories { _ in count += 1; return nil }
+        XCTAssertEqual(retry, .completed)
         XCTAssertEqual(count, 3)
     }
 
