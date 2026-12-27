@@ -22,7 +22,6 @@ jobs:
       PROJECT: Maps.xcodeproj
       SCHEME: Maps
       TEST_TARGET: MapsTests
-      DERIVED_DATA_PATH: ${{ runner.temp }}/DerivedData
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -110,7 +109,7 @@ jobs:
             -scheme "$SCHEME" \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
@@ -125,7 +124,7 @@ jobs:
             -scheme "$SCHEME" \
             -configuration Debug \
             -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
-            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -only-testing:"$TEST_TARGET" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
