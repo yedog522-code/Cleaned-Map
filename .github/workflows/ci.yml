@@ -1,0 +1,134 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-and-test:
+    name: Build and unit tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      PROJECT: Maps.xcodeproj
+      SCHEME: Maps
+      TEST_TARGET: MapsTests
+      DERIVED_DATA_PATH: ${{ runner.temp }}/DerivedData
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode and simulators
+        run: |
+          set -euo pipefail
+          echo "=== Xcode ==="
+          xcodebuild -version
+          echo "=== SDKs ==="
+          xcodebuild -showsdks
+          echo "=== Schemes ==="
+          xcodebuild -project "$PROJECT" -list
+          echo "=== Available devices ==="
+          xcrun simctl list devices available
+
+      - name: Select an available iPhone simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          raw = subprocess.check_output(
+              ["xcrun", "simctl", "list", "devices", "available", "-j"],
+              text=True,
+          )
+          data = json.loads(raw)
+          runtime_re = re.compile(r"SimRuntime\.iOS-(\d+(?:-\d+)*)")
+
+          candidates = []
+          for runtime, devices in data.get("devices", {}).items():
+              match = runtime_re.search(runtime)
+              if not match:
+                  continue
+              version = tuple(int(part) for part in match.group(1).split("-"))
+              if version < (18, 0):
+                  continue
+              for device in devices:
+                  name = device.get("name") or ""
+                  if not device.get("isAvailable", False):
+                      continue
+                  if not name.startswith("iPhone"):
+                      continue
+                  udid = device.get("udid")
+                  if not udid:
+                      continue
+                  # Prefer a newer OS, then a Pro phone, then any iPhone.
+                  rank_name = 2 if "Pro" in name else 1
+                  candidates.append((version, rank_name, name, udid))
+
+          if not candidates:
+              print("No available iPhone simulator running iOS 18 or later.", file=sys.stderr)
+              sys.exit(1)
+
+          candidates.sort(reverse=True)
+          version, _, name, udid = candidates[0]
+          os_version = ".".join(str(part) for part in version)
+          print(f"Selected {name} ({udid}) on iOS {os_version}")
+
+          output_path = os.environ["GITHUB_OUTPUT"]
+          with open(output_path, "a", encoding="utf-8") as handle:
+              handle.write(f"udid={udid}\n")
+              handle.write(f"name={name}\n")
+              handle.write(f"os={os_version}\n")
+          PY
+
+      - name: Boot simulator
+        run: |
+          set -euo pipefail
+          UDID="${{ steps.simulator.outputs.udid }}"
+          echo "Booting ${{ steps.simulator.outputs.name }} ($UDID), iOS ${{ steps.simulator.outputs.os }}"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+
+      - name: Build for iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox' \
+            build
+
+      - name: Run unit tests
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+            -derivedDataPath "$DERIVED_DATA_PATH" \
+            -only-testing:"$TEST_TARGET" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox' \
+            test
