@@ -96,6 +96,7 @@ final class MapSession {
     @ObservationIgnored private var categoryBackfillTask: Task<Void, Never>?
     @ObservationIgnored private var categoryBackfillNeedsRerun = false
     @ObservationIgnored private var suggestionCategoryTask: Task<Void, Never>?
+    @ObservationIgnored private var nextSuggestionCategoryIndex = 0
     @ObservationIgnored private var suggestionCategoryCache: [SuggestionKey: (category: String?, categoryCode: String)] = [:]
     private var didApplyInitialLocation = false
     private var searchAwaitingFirstFix = false
@@ -643,7 +644,7 @@ final class MapSession {
         // Only MapKit completions have a follow-up category lookup.
         guard !locationService.isBackgrounded, provider.source == .appleMapKit else { return }
         let candidates = suggestions.prefix(6).enumerated().filter {
-            !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
+            $0.offset >= nextSuggestionCategoryIndex && !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
         }
         guard !candidates.isEmpty else { return }
         suggestionCategoryTask = Task { [weak self, provider] in
@@ -660,6 +661,8 @@ final class MapSession {
                     let resolved = try await provider.lookupSuggestionCategory(suggestion)
                     guard self.canApplySearch(token, in: .search), self.provider === provider,
                           self.suggestions.indices.contains(index), self.suggestions[index].id == suggestion.id else { return }
+                    // A completed miss is final for this list. A cancelled lookup still needs to resume.
+                    self.nextSuggestionCategoryIndex = index + 1
                     guard resolved.id == suggestion.id, let code = resolved.categoryCode,
                           POIIconResolver.isStructuredCategoryCode(code) else { continue }
                     let key = SuggestionKey(suggestion)
@@ -1125,6 +1128,7 @@ final class MapSession {
         searchTask = nil
         suggestionCategoryTask?.cancel()
         suggestionCategoryTask = nil
+        nextSuggestionCategoryIndex = 0
         reverseGeocodeTask?.cancel()
         reverseGeocodeTask = nil
         pendingFrequentCurrentLocation = false

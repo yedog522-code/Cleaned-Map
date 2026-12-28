@@ -329,6 +329,22 @@ final class AMapRouteParserTests: XCTestCase {
     }
 
     @MainActor
+    func testThrottledInputTipsSkipTheNextFragmentButAllowExplicitSearch() async throws {
+        try await withLimitedProvider(["HTTP_429", "DAILY_QUERY_OVER_LIMIT"]) { provider, _ in
+            for fragment in ["西", "西湖"] {
+                do {
+                    _ = try await provider.autocomplete(query: fragment, near: nil)
+                    XCTFail("A throttled input-tips request must pause subsequent fragments")
+                } catch {
+                    XCTAssertTrue(MapDataError.shouldPauseLookups(error))
+                }
+            }
+            let results = try await provider.search(query: "西湖", near: nil, region: nil)
+            XCTAssertEqual(results.first?.name, "西湖")
+        }
+    }
+
+    @MainActor
     func testLimitedPlaceDetailKeepsTheKnownPinWithoutCallingReverseGeocode() async throws {
         let limits = ["ACCESS_TOO_FREQUENT", "CKQPS_HAS_EXCEEDED_THE_LIMIT", "CUQPS_HAS_EXCEEDED_THE_LIMIT"]
         try await withLimitedProvider(limits) { provider, _ in
@@ -500,6 +516,13 @@ private final class LimitedFixtureProtocol: URLProtocol {
         case "/v3/geocode/regeo":
             status = 200
             json = #"{"status":"1","regeocode":{"addressComponent":{"citycode":"0571"}}}"#
+        case "/v5/place/text":
+            status = 200
+            json = #"{"status":"1","pois":[{"id":"B0001","name":"西湖","location":"120.148000,30.242000"}]}"#
+        case "/v3/assistant/inputtips":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first { $0.name == "keywords" }?.value, "西")
+            fallthrough
         case "/v5/direction/transit/integrated", "/v5/place/detail", "/v5/place/around":
             guard let info = request.value(forHTTPHeaderField: "X-Fixture-Info") else {
                 XCTFail("Missing limit fixture")

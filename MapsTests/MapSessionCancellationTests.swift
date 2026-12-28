@@ -465,6 +465,35 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(session.searchResults.first?.name, "西湖")
     }
 
+    func testForegroundResumesAtInterruptedSuggestionAfterCategoryMiss() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        provider.autocompleteHandler = { query in
+            ["甲", "乙"].map { SearchSuggestion(id: $0, title: query + $0, subtitle: "", point: nil, poiId: nil) }
+        }
+        var completed: [String] = []
+        provider.suggestionCategoryHandler = { [weak provider] suggestion in
+            completed.append(suggestion.title)
+            if completed.count == 1 { provider?.holdSuggestionCategory = true }
+            return suggestion
+        }
+        session.updateSearchText("西")
+        try await waitFor { provider.pendingCategory != nil }
+        let interrupted = try XCTUnwrap(provider.pendingCategory)
+        session.setBackgrounded(true)
+        provider.holdSuggestionCategory = false
+        session.setBackgrounded(false)
+        interrupted.resume(returning: session.suggestions[1])
+        try await waitFor { completed.contains("西乙") }
+        XCTAssertEqual(completed, ["西甲", "西乙"])
+        XCTAssertEqual(provider.categoryRequests, 3)
+
+        session.updateSearchText("湖")
+        try await waitFor { completed.contains("湖乙") }
+        XCTAssertEqual(completed.suffix(2), ["湖甲", "湖乙"])
+        session.collapseHome()
+    }
+
     func testStaleCategoryCannotPopulateNextFragmentOrCache() async throws {
         let provider = MockMapProvider()
         let suggestion = SearchSuggestion(id: "1", title: "西湖", subtitle: "杭州", point: nil, poiId: nil)

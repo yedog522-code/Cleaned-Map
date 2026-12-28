@@ -10,7 +10,10 @@ final class AMapWebProvider: MapDataProvider {
     let source: MapDataSource = .amap
     private let settings: SettingsStore
     private let session: URLSession
-    private var backfillPause: (until: ContinuousClock.Instant, error: MapDataError)?
+    private typealias LookupPause = (until: ContinuousClock.Instant, error: MapDataError)
+    private var backfillPause: LookupPause?
+    private var inputTipsPause: LookupPause?
+    private static let inputTipsPath = "/v3/assistant/inputtips"
 
     init(settings: SettingsStore, session: URLSession = .shared) {
         self.settings = settings
@@ -18,6 +21,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     func autocomplete(query: String, near coordinate: CLLocationCoordinate2D?) async throws -> [SearchSuggestion] {
+        if let pause = inputTipsPause, ContinuousClock.now < pause.until { throw pause.error }
         let key = try requireKey()
         var items = [
             URLQueryItem(name: "key", value: key),
@@ -28,7 +32,7 @@ final class AMapWebProvider: MapDataProvider {
             let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
             items.append(URLQueryItem(name: "location", value: AMapJSON.lonLatString(gcj)))
         }
-        let json = try await get(path: "/v3/assistant/inputtips", query: items)
+        let json = try await get(path: Self.inputTipsPath, query: items)
         return AMapRouteParser.suggestions(fromTips: AMapJSON.dictionaries(json["tips"]))
     }
 
@@ -362,6 +366,10 @@ final class AMapWebProvider: MapDataProvider {
             : json.map(AMapJSON.serviceError)
         if let error, case .amapRateLimited = error {
             backfillPause = (.now + .seconds(15), error)
+            // Only the input-tips endpoint can pause typing. Submit remains available.
+            if path == Self.inputTipsPath {
+                inputTipsPause = (.now + .seconds(2), error)
+            }
             throw error
         }
         guard (200...299).contains(status) else {
