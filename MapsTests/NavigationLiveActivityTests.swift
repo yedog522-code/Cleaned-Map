@@ -138,6 +138,33 @@ final class NavigationLiveActivityTests: XCTestCase {
         }
     }
 
+    func testFinalSignificantFixSurvivesThrottleWithoutAnotherGPSUpdate() async throws {
+        let initial = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+        let older = sampleState(instruction: "直行", distance: 160, remaining: 760, time: 170)
+        let latest = sampleState(instruction: "直行", distance: 130, remaining: 730, time: 160)
+        let turn = sampleState(instruction: "右转", distance: 20, remaining: 620, time: 120)
+        var sent: [NavigationActivityUpdates.State] = []
+        var urgent: [NavigationActivityUpdates.State] = []
+        let updates = NavigationActivityUpdates(initial: initial) { sent.append($0) }
+        let turning = NavigationActivityUpdates(initial: initial) { urgent.append($0) }
+        let stopped = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published after end") }
+        let reverted = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published obsolete GPS jump") }
+        for publisher in [updates, turning, stopped, reverted] {
+            publisher.submit(older)
+            publisher.submit(latest)
+        }
+        stopped.cancel()
+        reverted.submit(initial)
+        turning.submit(turn)
+        for _ in 0..<100 where urgent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(urgent, [turn])
+        XCTAssertTrue(sent.isEmpty)
+        try await Task.sleep(for: .seconds(NavigationLiveActivityThrottle.minimumInterval + 0.4))
+        XCTAssertEqual(sent, [latest])
+        XCTAssertEqual(urgent, [turn])
+        withExtendedLifetime([updates, turning, stopped, reverted]) {}
+    }
+
     func testFirstStateAlwaysPublishes() {
         let next = sampleState(instruction: "出发", distance: 10, remaining: 900, time: 240)
         XCTAssertTrue(

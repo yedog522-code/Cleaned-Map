@@ -81,6 +81,7 @@ final class NavigationActivityUpdates {
     private var lastPublishedAt = Date()
     private var pending: State?
     private var task: Task<Void, Never>?
+    private var deferredUpdate: Task<Void, Never>?
 
     init(initial: State, publish: @escaping @MainActor (State) async -> Void) {
         lastState = initial
@@ -95,7 +96,29 @@ final class NavigationActivityUpdates {
         let now = Date()
         guard NavigationLiveActivityThrottle.shouldPublish(
             previous: lastState, next: state, lastPublishedAt: lastPublishedAt, now: now
-        ) else { return }
+        ) else {
+            // A final fix can arrive inside the throttle window, followed by
+            // a stop or loss of signal. Retain it only if it still merits a write.
+            guard NavigationLiveActivityThrottle.shouldPublish(
+                previous: lastState, next: state, lastPublishedAt: nil, now: now
+            ) else {
+                clearDeferredUpdate()
+                return
+            }
+            pending = state
+            guard deferredUpdate == nil else { return }
+            let delay = NavigationLiveActivityThrottle.minimumInterval - now.timeIntervalSince(lastPublishedAt)
+            deferredUpdate = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay), tolerance: .milliseconds(100)) }
+                catch { return }
+                guard !Task.isCancelled, let self else { return }
+                self.deferredUpdate = nil
+                self.submitPending()
+            }
+            return
+        }
+        // An urgent instruction or arrival supersedes any delayed distance.
+        clearDeferredUpdate()
         lastState = state
         lastPublishedAt = now
         task = Task { [weak self, publish] in
@@ -103,17 +126,26 @@ final class NavigationActivityUpdates {
             await publish(state)
             guard !Task.isCancelled, let self else { return }
             self.task = nil
-            if let latest = self.pending {
-                self.pending = nil
-                self.submit(latest)
-            }
+            self.submitPending()
         }
+    }
+
+    private func submitPending() {
+        guard let latest = pending else { return }
+        pending = nil
+        submit(latest)
+    }
+
+    private func clearDeferredUpdate() {
+        deferredUpdate?.cancel()
+        deferredUpdate = nil
+        pending = nil
     }
 
     func cancel() {
         task?.cancel()
         task = nil
-        pending = nil
+        clearDeferredUpdate()
     }
 }
 
