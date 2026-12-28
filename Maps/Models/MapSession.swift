@@ -679,7 +679,7 @@ final class MapSession {
 
     func assignFrequentUsingCurrentLocation() {
         guard frequentAssignment != nil else { return }
-        guard let coordinate = locationService.coordinate else {
+        guard let coordinate = locationService.freshCoordinate else {
             cancelSearchWork()
             if locationService.isDenied {
                 bannerMessage = "定位权限未开启，无法使用当前位置。"
@@ -777,7 +777,7 @@ final class MapSession {
         detent = .large
 
         // The visible region is often centered on the destination. It isn't a route origin.
-        guard let origin = locationService.coordinate else {
+        guard let origin = locationService.freshCoordinate else {
             // A later grant can resume planning, but only from a fresh fix.
             routeAwaitingFix = true
             routeError = !locationService.isDenied ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
@@ -786,8 +786,7 @@ final class MapSession {
             return
         }
 
-        // Ask Core Location for a fresh navigation-grade fix. A later update
-        // replans only when that fix moves the origin by more than 45 m.
+        // Recheck permission and keep continuous updates running for origin changes.
         locationService.requestFreshFix()
         guard routeGeneration.isCurrent(token) else { return }
         lastRouteOrigin = origin
@@ -994,7 +993,7 @@ final class MapSession {
 
     func startNavigation() {
         guard panel == .directions, !isPlanningRoute, let route = selectedRoute, !route.isETAOnly else { return }
-        guard !locationService.isDenied, locationService.coordinate != nil else {
+        guard !locationService.isDenied, locationService.freshCoordinate != nil else {
             planRoutes()
             return
         }

@@ -34,6 +34,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     static let maximumFixAge: TimeInterval = 20
 
     private let manager: CLLocationManager?
+    @ObservationIgnored private var lastHeadingTimestamp: Date?
     @ObservationIgnored private(set) var isNavigating = false
     @ObservationIgnored private(set) var isBackgrounded = false
 
@@ -78,15 +79,29 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    func requestFreshFix() {
+    /// Recheck age when starting a trip, even if the app never left the foreground.
+    var freshCoordinate: CLLocationCoordinate2D? {
+        guard let location, Self.isUsable(location) else { return nil }
+        return location.coordinate
+    }
+
+    func requestFreshFix(now: Date = Date()) {
+        guard !isBackgrounded else { return }
+        if let location, !Self.isUsable(location, now: now) {
+            self.location = nil
+            distanceLocation = nil
+            courseDegrees = nil
+            // requestLocation() is ignored during continuous updates. Restart an
+            // idle, distance-filtered stream without interrupting active guidance.
+            if !isNavigating { manager?.stopUpdatingLocation() }
+        }
         requestIfNeeded()
-        guard isAuthorized, !isBackgrounded else { return }
-        manager?.requestLocation()
     }
 
     func setNavigating(_ navigating: Bool, walking: Bool = false) {
         guard isNavigating != navigating else { return }
         isNavigating = navigating
+        lastHeadingTimestamp = navigating ? Date() : nil
         manager?.distanceFilter = navigating ? kCLDistanceFilterNone : 10
         manager?.desiredAccuracy = navigating ? kCLLocationAccuracyBestForNavigation : kCLLocationAccuracyBest
         manager?.activityType = navigating
@@ -109,12 +124,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             headingDegrees = nil
             if !isNavigating { manager?.stopUpdatingLocation() }
         } else {
-            if let location, !Self.isUsable(location, now: now) {
-                self.location = nil
-                distanceLocation = nil
-                courseDegrees = nil
-            }
-            requestFreshFix()
+            if isNavigating { lastHeadingTimestamp = now }
+            requestFreshFix(now: now)
         }
     }
 
@@ -144,25 +155,31 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let latest = locations.last else { return }
-        Task { @MainActor in accept(latest) }
+        Task { @MainActor [weak self] in self?.accept(locations) }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         Task { @MainActor [weak self] in
             guard let self, let manager = self.manager else { return }
             self.authorization = manager.authorizationStatus
-            if self.location == nil, self.isAuthorized { self.onFixFailure?() }
+            if (error as? CLError)?.code == .headingFailure {
+                self.acceptHeading(nil)
+            } else if self.freshCoordinate == nil, self.isAuthorized {
+                self.onFixFailure?()
+            }
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let degrees = NavigationHeadingArrow.headingDegrees(from: newHeading)
-        Task { @MainActor [weak self] in self?.acceptHeading(degrees) }
+        let timestamp = newHeading.timestamp
+        Task { @MainActor [weak self] in self?.acceptHeading(degrees, timestamp: timestamp) }
     }
 
-    func acceptHeading(_ degrees: CLLocationDirection?) {
+    func acceptHeading(_ degrees: CLLocationDirection?, timestamp: Date = Date()) {
         guard isNavigating, !isBackgrounded, isAuthorized else { return }
+        if let lastHeadingTimestamp, timestamp < lastHeadingTimestamp { return }
+        lastHeadingTimestamp = timestamp
         let valid = degrees.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         guard headingDegrees != valid else { return }
         headingDegrees = valid
@@ -177,17 +194,26 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     }
 
     func accept(_ fix: CLLocation) {
-        guard !isDenied, manager == nil || isAuthorized, !isBackgrounded || isNavigating,
-              Self.isUsable(fix) else { return }
-        if let previous = location, previous.timestamp > fix.timestamp { return }
-        if let previous = location,
-           fix.horizontalAccuracy > previous.horizontalAccuracy + 20,
-           previous.horizontalAccuracy <= 30,
-           fix.timestamp.timeIntervalSince(previous.timestamp) < 8 {
-            return
+        accept([fix])
+    }
+
+    /// Filter the batch in delivery order, but publish only the newest usable fix.
+    func accept(_ locations: [CLLocation], now: Date = Date()) {
+        guard !isDenied, manager == nil || isAuthorized, !isBackgrounded || isNavigating else { return }
+        var candidate: CLLocation?
+        for fix in locations where Self.isUsable(fix, now: now) {
+            if let previous = candidate ?? location {
+                let elapsed = fix.timestamp.timeIntervalSince(previous.timestamp)
+                guard elapsed >= 0 else { continue }
+                if elapsed < 8, previous.horizontalAccuracy <= 30,
+                   fix.horizontalAccuracy > previous.horizontalAccuracy + 20 { continue }
+            }
+            candidate = fix
         }
+        guard let fix = candidate else { return }
         location = fix
-        courseDegrees = fix.course.isFinite && fix.course >= 0 ? fix.course : nil
+        let course = fix.course.isFinite && fix.course >= 0 ? fix.course : nil
+        if course != courseDegrees { courseDegrees = course }
 
         // Navigation uses every fix. Only distance labels subscribe to this coarser value.
         if let previous = distanceLocation {
