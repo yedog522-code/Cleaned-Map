@@ -152,6 +152,26 @@ final class NavigationEngineTests: XCTestCase {
         XCTAssertTrue(short.progress(from: route.coordinates[0].coordinate, previousStepIndex: 0).hasArrived)
     }
 
+    func testLongRouteProjectsAcrossBlockEdgesAndKeepsFirstVisitOnLoops() {
+        var route = sampleRoute(usingGCJ: false)
+        let points = (0...192).map { index in
+            GeoPoint(latitude: 37.32, longitude: -122.1 + Double(index) * 0.0001)
+        }
+        route.coordinates = points + points.dropLast().reversed()
+        route.steps = []
+        let engine = NavigationEngine(route: route)
+        let segment = points[0].distance(to: points[1])
+        for index in [0, 63, 64, 65, 127, 128, 191] {
+            let halfway = CLLocationCoordinate2D(
+                latitude: points[index].latitude + 0.00002,
+                longitude: points[index].longitude + 0.00005
+            )
+            let result = engine.progress(from: halfway, previousStepIndex: 0)
+            XCTAssertEqual(result.remainingDistanceMeters, (384 - Double(index) - 0.5) * segment, accuracy: 0.02)
+            XCTAssertFalse(result.hasArrived)
+        }
+    }
+
     func testSelectedRouteStrokeStaysOpaqueWithUnchangedWidth() {
         XCTAssertEqual(RouteOverlayStyle.selectedLineWidth, 7)
         XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)

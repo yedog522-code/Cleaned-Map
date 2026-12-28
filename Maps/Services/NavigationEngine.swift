@@ -23,6 +23,7 @@ struct NavigationEngine {
     private let route: PlannedRoute
     private let geometry: [GeoPoint]
     private let segmentLengths: [Double]
+    private let blocks: [SegmentBlock]
     private let ends: [Double]
 
     init(route: PlannedRoute) {
@@ -31,7 +32,9 @@ struct NavigationEngine {
         geometry = points
         let lengths = zip(points, points.dropFirst()).map { $0.distance(to: $1) }
         segmentLengths = lengths
-        ends = Self.stepEndDistances(route: route, geometry: points, segmentLengths: lengths)
+        let blocks = Self.segmentBlocks(points: points, lengths: lengths)
+        self.blocks = blocks
+        ends = Self.stepEndDistances(route: route, geometry: points, segmentLengths: lengths, blocks: blocks)
     }
 
     static func progress(
@@ -91,13 +94,13 @@ struct NavigationEngine {
     }
 
     private func alignedSnap(_ user: CLLocationCoordinate2D) -> (CLLocationCoordinate2D, RouteSnap) {
-        let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths)
+        let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
         // A datum switch is forbidden near the raw route. Reuse the projection in that common case.
         guard raw.distanceOff > Self.datumSwitchRawOffRouteMeters,
               CoordinateTransform.isInChina(user) else { return (user, raw) }
         var best = (user, raw)
         for candidate in [CoordinateTransform.wgs84ToGcj02(user), CoordinateTransform.gcj02ToWgs84(user)] {
-            let projected = Self.snap(candidate, onto: geometry, segmentLengths: segmentLengths)
+            let projected = Self.snap(candidate, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
             if projected.distanceOff + 1 < best.1.distanceOff { best = (candidate, projected) }
         }
         guard best.1.distanceOff < Self.datumSwitchAlignedOnRouteMeters,
@@ -164,7 +167,8 @@ struct NavigationEngine {
     private static func stepEndDistances(
         route: PlannedRoute,
         geometry: [GeoPoint],
-        segmentLengths: [Double]
+        segmentLengths: [Double],
+        blocks: [SegmentBlock]
     ) -> [Double] {
         guard !route.steps.isEmpty, let first = geometry.first else { return [] }
         // AMap step endpoints are usually vertices. Preserve the first visit on loops.
@@ -185,7 +189,7 @@ struct NavigationEngine {
                 if let exact = vertices[point] {
                     end = exact
                 } else {
-                    let snapped = snap(point.coordinate, onto: geometry, segmentLengths: segmentLengths)
+                    let snapped = snap(point.coordinate, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
                     if snapped.distanceOff < 80 { end = snapped.distanceAlong }
                 }
             }
@@ -216,29 +220,86 @@ struct NavigationEngine {
         var routeLength: Double
     }
 
+    /// Consecutive segments share a bounding box and a starting distance. Skipping
+    /// a box never changes the order of projections or the first match on a loop.
+    private struct SegmentBlock {
+        let indices: Range<Int>
+        let startDistance: Double
+        var endDistance: Double
+        var south: Double
+        var north: Double
+        var west: Double
+        var east: Double
+
+        func canMatch(_ point: CLLocationCoordinate2D, within meters: Double) -> Bool {
+            let dy = max(south - point.latitude, point.latitude - north)
+            if dy * 111_132.92 > meters { return false }
+            let dx = max(west - point.longitude, point.longitude - east)
+            if dx <= 0 { return true }
+            // Lower bound for project() at any mean latitude in this block.
+            let latitude = max(abs(south), abs(north), abs(point.latitude))
+            let scale = max(0, 111_412.84 * cos(latitude * .pi / 180) - 93.5)
+            return dx * scale <= meters
+        }
+    }
+
+    private static func segmentBlocks(points: [GeoPoint], lengths: [Double]) -> [SegmentBlock] {
+        let size = 64
+        var traveled = 0.0
+        var blocks: [SegmentBlock] = []
+        for start in stride(from: 0, to: lengths.count, by: size) {
+            let first = points[start]
+            let indices = start..<min(start + size, lengths.count)
+            var block = SegmentBlock(
+                indices: indices, startDistance: traveled, endDistance: traveled,
+                south: first.latitude, north: first.latitude, west: first.longitude, east: first.longitude
+            )
+            for index in indices {
+                let point = points[index + 1]
+                block.south = min(block.south, point.latitude)
+                block.north = max(block.north, point.latitude)
+                block.west = min(block.west, point.longitude)
+                block.east = max(block.east, point.longitude)
+                traveled += lengths[index]
+            }
+            block.endDistance = traveled
+            blocks.append(block)
+        }
+        return blocks
+    }
+
     private static func snap(
-        _ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint], segmentLengths: [Double]
+        _ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint], segmentLengths: [Double], blocks: [SegmentBlock]
     ) -> RouteSnap {
         guard points.count >= 2 else {
             let off = points.first.map { GeoPoint(coordinate).distance(to: $0) } ?? .greatestFiniteMagnitude
             return RouteSnap(distanceAlong: 0, distanceOff: off, routeLength: 0)
         }
 
+        // Sample one segment per block for an upper bound, even late in the trip.
+        var cutoff = CLLocationDistance.greatestFiniteMagnitude
+        if blocks.count > 1 {
+            for block in blocks {
+                let i = block.indices.lowerBound
+                cutoff = min(cutoff, project(coordinate, onto: points[i], points[i + 1]).distance)
+            }
+        }
         var bestOff = CLLocationDistance.greatestFiniteMagnitude
         var bestAlong = 0.0
-        var traveled = 0.0
-        for index in 0..<(points.count - 1) {
-            let start = points[index]
-            let end = points[index + 1]
-            let segment = segmentLengths[index]
-            let projection = project(coordinate, onto: start, end)
-            if projection.distance < bestOff {
-                bestOff = projection.distance
-                bestAlong = traveled + segment * projection.t
+        for block in blocks {
+            guard block.canMatch(coordinate, within: min(bestOff, cutoff) + 0.001) else { continue }
+            var traveled = block.startDistance
+            for index in block.indices {
+                let segment = segmentLengths[index]
+                let projection = project(coordinate, onto: points[index], points[index + 1])
+                if projection.distance < bestOff {
+                    bestOff = projection.distance
+                    bestAlong = traveled + segment * projection.t
+                }
+                traveled += segment
             }
-            traveled += segment
         }
-        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: traveled)
+        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: blocks.last?.endDistance ?? 0)
     }
 
     private static func project(
