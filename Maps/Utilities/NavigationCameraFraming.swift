@@ -157,10 +157,14 @@ struct NavigationAutoZoom {
               progress.distanceToManeuverMeters.isFinite, progress.remainingDistanceMeters.isFinite else { return nil }
         let time = fix.timestamp
         if let sampleTime, time <= sampleTime { return nil }
-        if let step, progress.stepIndex != step { holdUntil = time.addingTimeInterval(3) }
-        step = progress.stepIndex
+        // At walking speed the banner can lead the physical turn by 20 seconds.
+        // Start the three-second hold when the matched position crosses the turn.
+        let pending = progress.distanceToAnnouncedTurnMeters
+        let physicalStep = progress.stepIndex - (pending == nil ? 0 : 1)
+        if let step, physicalStep != step { holdUntil = time.addingTimeInterval(3) }
+        step = physicalStep
 
-        let meters = max(0, min(progress.distanceToManeuverMeters, progress.remainingDistanceMeters))
+        let meters = max(0, min(pending ?? progress.distanceToManeuverMeters, progress.remainingDistanceMeters))
         let distance: Double
         if progress.hasArrived {
             distance = mode == .walking ? 250 : 350
@@ -178,7 +182,7 @@ struct NavigationAutoZoom {
                 filtered = fix.speed
             }
             speed = filtered
-            let cruise = Self.interpolate(filtered * 3.6, [
+            let cruise = filtered < 1 ? 700 : Self.interpolate(filtered * 3.6, [
                 (5, 550), (20, 700), (40, 900), (60, 1_200),
                 (80, 1_800), (100, 2_200), (120, 2_800)
             ])
@@ -190,8 +194,7 @@ struct NavigationAutoZoom {
             distance = min(cruise, approach, timed)
         }
         sampleTime = time
-        // The engine advances just before the junction. Keep the close view
-        // through the turn and when a second action immediately follows it.
+        // Stay close when another action immediately follows the turn.
         if distance > current, let holdUntil,
            time < holdUntil || meters <= (mode == .walking ? 40 : 130) { return nil }
         guard abs(distance - current) >= current * 0.08 else { return nil }

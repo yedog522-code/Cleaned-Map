@@ -8,6 +8,8 @@ struct NavigationProgress: Equatable {
     var remainingDurationSeconds: Double
     var hasArrived: Bool
     var isOffRoute: Bool = false
+    /// The banner can advance before the user physically passes the junction.
+    var distanceToAnnouncedTurnMeters: Double? = nil
 }
 
 /// Matches a live location fix to a planned route and produces turn-by-turn progress.
@@ -71,6 +73,11 @@ struct NavigationEngine {
             along: snap.distanceAlong, ends: ends, lastIndex: lastIndex
         ))
         let maneuverEnd = ends.indices.contains(stepIndex) ? ends[stepIndex] : snap.routeLength
+        var announcedTurn: Double?
+        if !arrived, !offRoute, ends.indices.contains(stepIndex - 1) {
+            let ahead = ends[stepIndex - 1] - snap.distanceAlong
+            if ahead > 0, ahead <= Self.maneuverAdvanceMeters { announcedTurn = ahead }
+        }
         var distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
         var remainingDistance = arrived ? 0 : remaining
         if offRoute {
@@ -91,7 +98,8 @@ struct NavigationEngine {
             remainingDistanceMeters: remainingDistance,
             remainingDurationSeconds: remainingDuration,
             hasArrived: arrived,
-            isOffRoute: offRoute
+            isOffRoute: offRoute,
+            distanceToAnnouncedTurnMeters: announcedTurn
         )
     }
 

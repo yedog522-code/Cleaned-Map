@@ -23,7 +23,7 @@ final class NavigationCameraFramingTests: XCTestCase {
 
     func testAutoZoomCruiseAndApproachByDistanceAndTime() {
         for (kmh, meters, expected): (Double, Double, Double) in [
-            (5, 1500, 550), (20, 1500, 700), (40, 1500, 900), (60, 1500, 1200),
+            (0, 1500, 700), (5, 1500, 550), (20, 1500, 700), (40, 1500, 900), (60, 1500, 1200),
             (80, 1500, 1800), (100, 1500, 2200), (120, 1500, 2800),
             (80, 500, 1000), (60, 200, 600), (60, 50, 400),
             (108, 150, 400), (108, 360, 600)

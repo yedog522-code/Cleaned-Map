@@ -32,6 +32,37 @@ final class NavigationEngineTests: XCTestCase {
         XCTAssertLessThan(nearTurn.remainingDistanceMeters, mid.remainingDistanceMeters)
     }
 
+    func testWalkingZoomWaitsUntilWePassTheAnnouncedTurn() {
+        var route = sampleRoute(usingGCJ: false)
+        route.mode = .walking
+        let engine = NavigationEngine(route: route)
+        var zoom = NavigationAutoZoom()
+        var scale = 600.0
+        var index = 0
+        func move(_ latitude: Double, _ longitude: Double, at time: Double) {
+            let fix = CLLocation(coordinate: .init(latitude: latitude, longitude: longitude), altitude: 0,
+                                 horizontalAccuracy: 5, verticalAccuracy: 6, course: 0, speed: 1.4,
+                                 timestamp: Date(timeIntervalSince1970: time))
+            let progress = engine.progress(from: fix.coordinate, previousStepIndex: index)
+            index = progress.stepIndex
+            scale = zoom.target(mode: .walking, fix: fix, progress: progress, current: scale) ?? scale
+        }
+        move(30.3232, 120.1410, at: 0)
+        XCTAssertEqual(index, 1)
+        move(30.3233, 120.1410, at: 8)
+        XCTAssertEqual(index, 2, "The banner still advances before the turn")
+        let approachScale = scale
+        XCTAssertEqual(approachScale, 266, accuracy: 1)
+        move(30.3234, 120.1410, at: 16)
+        // 266 to 250 m is inside the 8% deadband. Keep the close scale.
+        XCTAssertEqual(scale, approachScale, "The junction is still 11 metres ahead")
+        move(30.3235, 120.14101, at: 24)
+        move(30.3235, 120.14103, at: 26)
+        XCTAssertEqual(scale, approachScale)
+        move(30.3235, 120.14106, at: 28)
+        XCTAssertGreaterThan(scale, 500)
+    }
+
     func testArrivalIsDetectedAtDestination() {
         let route = sampleRoute(usingGCJ: false)
         let arrived = NavigationEngine.progress(
