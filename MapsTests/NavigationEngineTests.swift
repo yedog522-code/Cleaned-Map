@@ -113,6 +113,45 @@ final class NavigationEngineTests: XCTestCase {
         XCTAssertEqual(missing.remainingDistanceMeters, route.distanceMeters)
     }
 
+    func testDistantProjectionOntoDestinationDoesNotFinishOrSkipTurns() {
+        for useGCJ in [false, true] {
+            let route = sampleRoute(usingGCJ: useGCJ)
+            let engine = NavigationEngine(route: route)
+            let beyondEnd = CLLocationCoordinate2D(latitude: 30.3235, longitude: 120.1600)
+            let lost = engine.progress(from: beyondEnd, previousStepIndex: 1)
+            XCTAssertFalse(lost.hasArrived)
+            XCTAssertEqual(lost.stepIndex, 1)
+            XCTAssertGreaterThan(lost.remainingDistanceMeters, 500)
+            XCTAssertGreaterThan(lost.distanceToManeuverMeters, 0)
+            XCTAssertGreaterThan(lost.remainingDurationSeconds, 0)
+            let recovered = engine.progress(
+                from: .init(latitude: 30.3235, longitude: 120.1410), previousStepIndex: lost.stepIndex
+            )
+            XCTAssertEqual(recovered.stepIndex, 2)
+            XCTAssertFalse(recovered.hasArrived)
+            let end = CLLocationCoordinate2D(latitude: 30.3235, longitude: 120.1470)
+            XCTAssertTrue(engine.progress(from: end, previousStepIndex: recovered.stepIndex).hasArrived)
+        }
+    }
+
+    func testArrivalRequiresProximityEvenForShortRoutesAndLateralOffsets() {
+        var route = sampleRoute(usingGCJ: false)
+        let destination = route.coordinates.last!
+        let engine = NavigationEngine(route: route)
+        let besideEnd = GeoPoint(latitude: destination.latitude + 0.0005, longitude: destination.longitude)
+        let near = engine.progress(from: besideEnd.coordinate, previousStepIndex: 3)
+        XCTAssertFalse(near.hasArrived)
+        XCTAssertGreaterThan(near.remainingDistanceMeters, NavigationEngine.arrivalDistanceMeters)
+        XCTAssertGreaterThan(near.distanceToManeuverMeters, 0)
+        route.coordinates = [GeoPoint(latitude: destination.latitude - 0.0001, longitude: destination.longitude), destination]
+        route.steps = []
+        let short = NavigationEngine(route: route)
+        let far = short.progress(from: hangzhouWGS, previousStepIndex: 0)
+        XCTAssertFalse(far.hasArrived)
+        XCTAssertGreaterThan(far.remainingDistanceMeters, 100)
+        XCTAssertTrue(short.progress(from: route.coordinates[0].coordinate, previousStepIndex: 0).hasArrived)
+    }
+
     func testSelectedRouteStrokeStaysOpaqueWithUnchangedWidth() {
         XCTAssertEqual(RouteOverlayStyle.selectedLineWidth, 7)
         XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)

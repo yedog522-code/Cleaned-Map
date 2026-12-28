@@ -51,21 +51,30 @@ struct NavigationEngine {
             return Self.fallbackProgress(route: route, user: user, previousStepIndex: previousStepIndex)
         }
         let lastIndex = max(route.steps.count - 1, 0)
-        var stepIndex = Self.currentStepIndex(along: snap.distanceAlong, ends: ends, lastIndex: lastIndex)
-        if route.steps.indices.contains(previousStepIndex) {
-            stepIndex = max(stepIndex, previousStepIndex)
-        }
-        stepIndex = min(max(stepIndex, 0), lastIndex)
-
         let remaining = max(0, snap.routeLength - snap.distanceAlong)
         let destination = geometry.last?.coordinate ?? aligned
         let distanceToDestination = GeoPoint(aligned).distance(to: GeoPoint(destination))
-        let arrived = remaining <= Self.arrivalDistanceMeters
-            || (distanceToDestination <= Self.arrivalDistanceMeters && snap.distanceAlong >= snap.routeLength * 0.8)
+        // A projection clamps to the last vertex even kilometers beyond the route.
+        // Require both physical proximity and progress to avoid early arrival on loops.
+        let nearEnd = remaining <= Self.arrivalDistanceMeters
+        let arrived = distanceToDestination <= Self.arrivalDistanceMeters
+            && (nearEnd || snap.distanceAlong >= snap.routeLength * 0.8)
 
+        let previous = route.steps.indices.contains(previousStepIndex) ? previousStepIndex : 0
+        let offRoute = snap.distanceOff > Self.datumSwitchAlignedOnRouteMeters || (nearEnd && !arrived)
+        // Advancing is monotonic. A bad fix must not permanently skip a turn.
+        let stepIndex = offRoute ? previous : max(previous, Self.currentStepIndex(
+            along: snap.distanceAlong, ends: ends, lastIndex: lastIndex
+        ))
         let maneuverEnd = ends.indices.contains(stepIndex) ? ends[stepIndex] : snap.routeLength
-        let distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
-        let remainingDistance = arrived ? 0 : remaining
+        var distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
+        var remainingDistance = arrived ? 0 : remaining
+        if offRoute {
+            // Estimate distance back to the pending maneuver, then include the remaining legs.
+            let point = route.steps.indices.contains(stepIndex) ? route.steps[stepIndex].point : nil
+            distanceToManeuver = max(distanceToManeuver, point.map { GeoPoint(aligned).distance(to: $0) } ?? snap.distanceOff)
+            remainingDistance = max(distanceToDestination, distanceToManeuver + snap.routeLength - maneuverEnd)
+        }
         let remainingDuration = arrived ? 0 : Self.remainingDurationSeconds(
             route: route,
             remainingDistance: remainingDistance,
