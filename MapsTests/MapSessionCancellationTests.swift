@@ -11,6 +11,7 @@ final class MockMapProvider: MapDataProvider {
     var routeDelay: UInt64 = 0
     var reverseDelay: UInt64 = 0
     var autocompleteError: Error?
+    private(set) var autocompleteCancellations = 0
     var searchError: Error?
     var routeError: Error?
     var holdRoute = false
@@ -34,6 +35,7 @@ final class MockMapProvider: MapDataProvider {
     private(set) var routeModes: [TransportMode] = []
 
     func autocomplete(query: String, near coordinate: CLLocationCoordinate2D?) async throws -> [SearchSuggestion] {
+        defer { if Task.isCancelled { autocompleteCancellations += 1 } }
         autocompleteQueries.append(query)
         if let autocompleteError { throw autocompleteError }
         if autocompleteDelay > 0 {
@@ -420,6 +422,47 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(session.searchText, "西湖 ")
         XCTAssertEqual(session.suggestions.first?.title, "西湖")
         session.collapseHome()
+    }
+
+    func testBackgroundCancelsAutocompleteAndResumesOnlyLatestFragment() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        provider.autocompleteDelay = 5_000_000_000
+        session.updateSearchText("西")
+        try await waitFor { provider.autocompleteQueries == ["西"] }
+        session.setBackgrounded(true)
+        try await waitFor { provider.autocompleteCancellations == 1 }
+        provider.autocompleteDelay = 0
+        session.updateSearchText("西湖")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(provider.autocompleteQueries, ["西"])
+        XCTAssertTrue(session.suggestions.isEmpty)
+        session.setBackgrounded(false)
+        session.setBackgrounded(false)
+        try await waitFor { !session.isCompleting }
+        XCTAssertEqual(provider.autocompleteQueries, ["西", "西湖"])
+        XCTAssertEqual(session.suggestions.first?.title, "西湖")
+        session.collapseHome()
+    }
+
+    func testForegroundDoesNotReplayFinishedCategoryMissOrCancelExplicitSearch() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        session.updateSearchText("西湖")
+        try await waitFor { provider.categoryRequests == 1 }
+        session.setBackgrounded(true)
+        session.setBackgrounded(false)
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(provider.categoryRequests, 1)
+        XCTAssertEqual(provider.autocompleteQueries, ["西湖"])
+        provider.searchDelay = 80_000_000
+        session.submitSearch()
+        try await waitFor { !provider.searchQueries.isEmpty }
+        session.setBackgrounded(true)
+        session.setBackgrounded(false)
+        try await waitFor { !session.isSearching }
+        XCTAssertEqual(provider.searchQueries, ["西湖"])
+        XCTAssertEqual(session.searchResults.first?.name, "西湖")
     }
 
     func testStaleCategoryCannotPopulateNextFragmentOrCache() async throws {

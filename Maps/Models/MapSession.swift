@@ -178,10 +178,22 @@ final class MapSession {
             cancelHeadingCamera()
             categoryBackfillTask?.cancel()
             categoryBackfillTask = nil
+            // Keep explicit searches and directions alive. A pending fragment
+            // can be reissued from the current text when the scene is active.
+            if panel == .search, isCompleting {
+                searchTask?.cancel()
+                searchTask = nil
+            }
             suggestionCategoryTask?.cancel()
         } else {
             if panel != .navigation { scheduleCategoryBackfill() }
-            if panel == .search { resolveSuggestionCategories(token: searchGeneration.value) }
+            if panel == .search {
+                if isCompleting {
+                    scheduleAutocomplete()
+                } else if suggestionCategoryTask != nil {
+                    resolveSuggestionCategories(token: searchGeneration.value)
+                }
+            }
             if panel == .navigation { applyNavigationCamera() }
         }
     }
@@ -455,9 +467,15 @@ final class MapSession {
         if !searchResults.isEmpty { searchResults = [] }
         guard !trimmed.isEmpty else { return }
         isCompleting = true
+        scheduleAutocomplete()
+    }
+
+    private func scheduleAutocomplete() {
+        guard !locationService.isBackgrounded else { return }
         let token = searchGeneration.value
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         searchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
             guard let self, self.canApplySearch(token, in: .search) else { return }
             do {
                 let items = try await self.provider.autocomplete(query: trimmed, near: self.searchCenter)
@@ -620,12 +638,18 @@ final class MapSession {
     }
 
     private func resolveSuggestionCategories(token: Int) {
-        guard !locationService.isBackgrounded else { return }
+        // Only MapKit completions have a follow-up category lookup.
+        guard !locationService.isBackgrounded, provider.source == .appleMapKit else { return }
         let candidates = suggestions.prefix(6).enumerated().filter {
             !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
         }
         guard !candidates.isEmpty else { return }
         suggestionCategoryTask = Task { [weak self, provider] in
+            defer {
+                // Completed misses and throttled lookups must not replay on every foreground.
+                // A cancelled task may already have a replacement.
+                if !Task.isCancelled { self?.suggestionCategoryTask = nil }
+            }
             for (index, suggestion) in candidates {
                 do {
                     // Allow a new fragment or a selection to cancel speculative lookups.
