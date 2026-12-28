@@ -131,6 +131,16 @@ struct NavigationRouteDetailsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headingSection
                     perspectiveSection
+                    if session.transportMode != .transit {
+                        Toggle("自动缩放", isOn: Binding(
+                            get: { session.navigationAutoZoomEnabled },
+                            set: { session.setNavigationAutoZoom($0) }
+                        ))
+                        .font(.body.weight(.semibold))
+                        .tint(MapsTheme.blue)
+                        .padding(14)
+                        .background(choiceFill(selected: false))
+                    }
                     routeSummarySection
                     stepsSection
                 }

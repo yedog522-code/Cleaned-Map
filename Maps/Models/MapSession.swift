@@ -84,6 +84,10 @@ final class MapSession {
     private var lastRouteMode: TransportMode?
     @ObservationIgnored private var headingCameraTask: Task<Void, Never>?
     @ObservationIgnored private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
+    @ObservationIgnored private var autoZoom = NavigationAutoZoom()
+    @ObservationIgnored private var gestureStartDistance: CLLocationDistance?
+    @ObservationIgnored private var zoomDeadline: ContinuousClock.Instant?
+    private var manualZoomForTrip = false
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -180,6 +184,8 @@ final class MapSession {
         locationService.setBackgrounded(backgrounded)
         if backgrounded {
             cancelHeadingCamera()
+            gestureStartDistance = nil
+            zoomDeadline = nil
             categoryBackfillTask?.cancel()
             categoryBackfillTask = nil
             // Keep explicit searches and directions alive. A pending fragment
@@ -198,7 +204,7 @@ final class MapSession {
                     resolveSuggestionCategories(token: searchGeneration.value)
                 }
             }
-            if panel == .navigation { applyNavigationCamera() }
+            if panel == .navigation { applyNavigationCamera(refreshZoom: true) }
         }
     }
 
@@ -289,7 +295,7 @@ final class MapSession {
             updateNavigationProgress(coordinate: coordinate)
             updateNavigationLiveActivity()
             if followMode != .none {
-                applyNavigationCamera()
+                applyNavigationCamera(refreshZoom: true)
             }
         }
     }
@@ -350,7 +356,8 @@ final class MapSession {
                 return
             }
             followMode = navigationMapOrientation == .compass ? .heading : .follow
-            applyNavigationCamera()
+            gestureStartDistance = nil
+            applyNavigationCamera(refreshZoom: true)
             return
         }
         recenterOnUser()
@@ -360,12 +367,14 @@ final class MapSession {
         navigationMapOrientation = orientation
         guard panel == .navigation else { return }
         followMode = orientation == .compass ? .heading : .follow
+        zoomDeadline = nil
         applyNavigationCamera()
     }
 
     func setNavigationPerspective(_ perspective: NavigationMapPerspective) {
         navigationPerspective = perspective
         guard panel == .navigation else { return }
+        zoomDeadline = nil
         if followMode != .none {
             applyNavigationCamera()
         } else {
@@ -377,13 +386,56 @@ final class MapSession {
         }
     }
 
-    func updateMapCamera(_ camera: MapCamera) {
-        if panel == .navigation {
-            navigationCamera = camera
+    var navigationAutoZoomEnabled: Bool {
+        transportMode != .transit && settings.navigationAutoZoom && !manualZoomForTrip
+    }
+
+    func setNavigationAutoZoom(_ enabled: Bool) {
+        guard panel == .navigation, transportMode != .transit else { return }
+        settings.navigationAutoZoom = enabled
+        manualZoomForTrip = false
+        autoZoom = NavigationAutoZoom()
+        if !enabled, let zoomDeadline, zoomDeadline > .now, let camera = navigationCamera {
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+        }
+        zoomDeadline = nil
+        applyNavigationCamera(refreshZoom: enabled)
+    }
+
+    func updateMapCamera(_ camera: MapCamera, positionedByUser: Bool = false) {
+        if panel == .navigation, !locationService.isBackgrounded {
+            // Capture the displayed scale once. Intermediate frames of a native
+            // camera animation must never become the next requested distance.
+            if positionedByUser, gestureStartDistance == nil {
+                gestureStartDistance = navigationCamera?.distance ?? navigationCameraDistance
+                cancelHeadingCamera()
+                zoomDeadline = nil
+            }
+            navigationCamera = camera
             updateMapCameraPitch(camera.pitch)
         }
         updateMapCameraHeading(camera.heading)
+    }
+
+    func finishMapCameraChange(_ camera: MapCamera, positionedByUser: Bool) {
+        guard positionedByUser || gestureStartDistance != nil else { return }
+        guard panel == .navigation else {
+            userDidPanMap()
+            return
+        }
+        guard !locationService.isBackgrounded else { return }
+        let start = gestureStartDistance ?? navigationCameraDistance
+        gestureStartDistance = nil
+        zoomDeadline = nil
+        navigationCamera = camera
+        navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+        // Small distance changes occur even on a pan, especially in 3D.
+        if transportMode != .transit, abs(camera.distance - start) > start * 0.01 {
+            manualZoomForTrip = true
+            applyNavigationCamera()
+        } else {
+            userDidPanMap()
+        }
     }
 
     func updateMapCameraPitch(_ pitch: Double) {
@@ -406,6 +458,8 @@ final class MapSession {
 
     func userDidPanMap() {
         cancelHeadingCamera()
+        gestureStartDistance = nil
+        zoomDeadline = nil
         // MapKit already moved the camera. Never restore an earlier visible region here.
         mayFitResponse = false
         didApplyInitialLocation = true
@@ -1051,10 +1105,10 @@ final class MapSession {
         followMode = .heading
         navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
-        applyNavigationCamera()
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)
         }
+        applyNavigationCamera(refreshZoom: true, initial: true)
         startNavigationLiveActivity()
     }
 
@@ -1077,6 +1131,10 @@ final class MapSession {
         navigationCamera = nil
         navigationEngine = nil
         lastMatchedPoint = nil
+        autoZoom = NavigationAutoZoom()
+        manualZoomForTrip = false
+        gestureStartDistance = nil
+        zoomDeadline = nil
         mapCameraPitch = 0
         cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
@@ -1212,11 +1270,22 @@ final class MapSession {
     /// Navigation camera. Heading-up follows compass, then GPS course.
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
-    private func applyNavigationCamera() {
+    private func applyNavigationCamera(refreshZoom: Bool = false, initial: Bool = false) {
         cancelHeadingCamera()
-        guard panel == .navigation, followMode != .none, !locationService.isBackgrounded else { return }
+        guard panel == .navigation, followMode != .none, !locationService.isBackgrounded,
+              gestureStartDistance == nil else { return }
         guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
+
+        if refreshZoom, navigationAutoZoomEnabled,
+           let fix = locationService.location, LocationService.isUsable(fix),
+           let progress = navigationProgress,
+           let target = autoZoom.target(mode: transportMode, fix: fix, progress: progress, current: navigationCameraDistance) {
+            if !initial {
+                zoomDeadline = .now + .seconds(target < navigationCameraDistance ? 0.8 : 2.0)
+            }
+            navigationCameraDistance = target
+        }
 
         let heading: CLLocationDirection
         if navigationMapOrientation == .northUp {
@@ -1241,7 +1310,17 @@ final class MapSession {
         )
         guard cameraPosition.camera != framed else { return }
         updateMapCameraPitch(framed.pitch)
-        cameraPosition = .camera(framed)
+        // GPS and compass updates can arrive mid-zoom. Keep the original
+        // deadline so a stream of heading callbacks cannot prolong it.
+        if let zoomDeadline, zoomDeadline > .now {
+            let remaining = ContinuousClock.now.duration(to: zoomDeadline)
+            withAnimation(.linear(duration: max(0, remaining / .seconds(1)))) {
+                cameraPosition = .camera(framed)
+            }
+        } else {
+            zoomDeadline = nil
+            cameraPosition = .camera(framed)
+        }
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.

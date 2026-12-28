@@ -6,6 +6,7 @@ import Observation
 final class SettingsStore {
     private let sourceKey = "maps.dataSource"
     private let uiStyleKey = "maps.uiStyle"
+    private let autoZoomKey = "maps.navigationAutoZoom"
     private let defaults: UserDefaults
     private let keychainAccount: String?
 
@@ -16,6 +17,10 @@ final class SettingsStore {
     /// Persisted with the same UserDefaults store used by `@AppStorage("maps.uiStyle")`.
     var uiStyle: UIStyle {
         didSet { defaults.set(uiStyle.rawValue, forKey: uiStyleKey) }
+    }
+
+    var navigationAutoZoom: Bool {
+        didSet { defaults.set(navigationAutoZoom, forKey: autoZoomKey) }
     }
 
     private(set) var amapWebKey: String
@@ -44,6 +49,7 @@ final class SettingsStore {
     init(defaults: UserDefaults = .standard, keychainAccount: String? = "amap.webServiceAPIKey") {
         self.defaults = defaults
         self.keychainAccount = keychainAccount
+        navigationAutoZoom = defaults.object(forKey: autoZoomKey) as? Bool ?? true
         if let raw = defaults.string(forKey: sourceKey),
            let source = MapDataSource(rawValue: raw) {
             dataSource = source

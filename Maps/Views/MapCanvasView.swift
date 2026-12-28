@@ -90,12 +90,12 @@ struct MapCanvasView: View {
         .mapScope(mapScope)
         .safeAreaPadding(.bottom, session.mapBottomInset)
         .onMapCameraChange(frequency: .continuous) { context in
-            session.updateMapCamera(context.camera)
+            session.updateMapCamera(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
         }
         .onMapCameraChange(frequency: .onEnd) { context in
             guard CLLocationCoordinate2DIsValid(context.region.center) else { return }
             session.visibleRegion = context.region
-            if session.cameraPosition.positionedByUser { session.userDidPanMap() }
+            session.finishMapCameraChange(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
         }
         .simultaneousGesture(TapGesture().onEnded {
             session.dismissKeyboard()

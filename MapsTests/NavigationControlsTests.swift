@@ -154,10 +154,12 @@ final class NavigationControlsTests: XCTestCase {
     func testCompassBurstUsesFinalHeadingWithoutRunningGPSOrLosingZoom() async throws {
         let session = try await navigatingSession(mode: .driving)
         defer { session.endNavigation() }
-        let position = session.cameraPosition
-        var camera = try XCTUnwrap(position.camera)
+        var camera = try XCTUnwrap(session.cameraPosition.camera)
         camera.distance = 1_800
-        session.updateMapCamera(camera)
+        session.updateMapCamera(camera, positionedByUser: true)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        let position = session.cameraPosition
+        XCTAssertEqual(position.camera?.distance, 1_800)
         var fixes = 0
         session.locationService.onUpdate = { fixes += 1 }
         for degrees in 1...90 { session.locationService.acceptHeading(Double(degrees)) }
@@ -362,18 +364,139 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(session.cameraPosition.camera?.pitch), 0, accuracy: 0.1)
     }
 
+    func testAutoZoomTracksSpeedAndApproachWithoutFeedbackFromMapKit() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        session.locationService.accept(zoomFix(hangzhou, speed: 100 / 3.6, after: 1))
+        var frame = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(frame.distance, 2200, accuracy: 0.1)
+        frame.distance = 1300
+        session.updateMapCamera(frame, positionedByUser: false)
+        session.finishMapCameraChange(frame, positionedByUser: false)
+        session.setNavigationMapOrientation(.northUp)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 2200)
+        session.locationService.accept(zoomFix(.init(latitude: 30.2816, longitude: 120.1551), speed: 22, after: 2))
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 400)
+        try assertNorthUpPuckIsNearVisibleCenter(session)
+        session.locationService.accept(zoomFix(destination, speed: 0, after: 3))
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 350)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+    }
+
+    func testManualZoomHoldsOnlyThisTripAndCanBeReenabled() async throws {
+        let session = try await navigatingSession(mode: .walking)
+        defer { session.endNavigation() }
+        var camera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertEqual(camera.distance, 600)
+        camera.distance = 1700
+        session.updateMapCamera(camera, positionedByUser: true)
+        let duringGesture = session.cameraPosition
+        session.locationService.accept(zoomFix(.init(latitude: 30.2819, longitude: 120.1551), speed: 1, after: 1))
+        XCTAssertEqual(session.cameraPosition, duringGesture)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        XCTAssertTrue(session.settings.navigationAutoZoom)
+        XCTAssertEqual(session.followMode, .heading)
+        session.setNavigationPerspective(.twoD)
+        session.setNavigationMapOrientation(.northUp)
+        session.userDidPanMap()
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 1700)
+        session.setNavigationAutoZoom(true)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 250)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        session.endNavigation()
+        session.startNavigation()
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 250)
+    }
+
+    func testPanSuspendsZoomAndBackgroundDoesNotMoveCamera() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        var camera = try XCTUnwrap(session.cameraPosition.camera)
+        camera.centerCoordinate = destination
+        session.updateMapCamera(camera, positionedByUser: true)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.followMode, .none)
+        let panned = session.cameraPosition
+        session.locationService.accept(zoomFix(hangzhou, speed: 100 / 3.6, after: 1))
+        XCTAssertEqual(session.cameraPosition, panned)
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 2200)
+        session.setBackgrounded(true)
+        session.locationService.accept(zoomFix(destination, speed: 0, after: 2))
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 2200)
+        session.setBackgrounded(false)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 350)
+    }
+
+    func testTurningOffDuringAnimationFreezesVisibleScaleAndIgnoresLateFrames() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.locationService.accept(zoomFix(hangzhou, speed: 100 / 3.6, after: 1))
+        var frame = try XCTUnwrap(session.cameraPosition.camera)
+        let target = frame
+        frame.distance = 1350
+        session.updateMapCamera(frame, positionedByUser: false)
+        session.setNavigationAutoZoom(false)
+        session.updateMapCamera(target, positionedByUser: false)
+        session.finishMapCameraChange(target, positionedByUser: false)
+        session.setNavigationMapOrientation(.northUp)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 1350)
+        session.setNavigationAutoZoom(true)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 2200)
+    }
+
+    func testAutoZoomPreferencePersistsAndTransitKeepsExistingScale() async throws {
+        let suite = "maps.zoom.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults, keychainAccount: nil)
+        XCTAssertTrue(settings.navigationAutoZoom)
+        settings.navigationAutoZoom = false
+        XCTAssertFalse(SettingsStore(defaults: defaults, keychainAccount: nil).navigationAutoZoom)
+
+        let session = try await navigatingSession(mode: .driving)
+        session.setNavigationAutoZoom(false)
+        session.locationService.accept(zoomFix(hangzhou, speed: 30, after: 1))
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 900)
+        session.endNavigation()
+        session.startNavigation()
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.cameraPosition.camera?.distance, 900)
+        session.endNavigation()
+
+        let transit = try await navigatingSession(mode: .transit)
+        defer { transit.endNavigation() }
+        XCTAssertFalse(transit.navigationAutoZoomEnabled)
+        transit.setNavigationAutoZoom(false)
+        XCTAssertTrue(transit.settings.navigationAutoZoom)
+        transit.locationService.accept(zoomFix(destination, speed: 0, after: 1))
+        XCTAssertEqual(transit.cameraPosition.camera?.distance, 900)
+    }
+
+    private func zoomFix(_ coordinate: CLLocationCoordinate2D, speed: Double, after seconds: Double) -> CLLocation {
+        CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8,
+                   course: 0, speed: speed, timestamp: Date().addingTimeInterval(seconds))
+    }
+
     func testNavigationPreservesUserZoomDistance() async throws {
         let session = try await navigatingSession(mode: .driving)
         let started = try XCTUnwrap(session.cameraPosition.camera)
         XCTAssertEqual(started.distance, NavigationCameraFraming.defaultDistance, accuracy: 0.1)
 
-        session.updateMapCamera(
+        session.finishMapCameraChange(
             MapCamera(
                 centerCoordinate: started.centerCoordinate,
                 distance: 1_600,
                 heading: started.heading,
                 pitch: started.pitch
-            )
+            ),
+            positionedByUser: true
         )
         session.locationService.accept(
             CLLocation(
