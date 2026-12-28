@@ -11,6 +11,68 @@ final class NavigationCameraFramingTests: XCTestCase {
     private let topInset: CGFloat = 160
     private let bottomInset: CGFloat = 140
 
+    private func zoomFix(_ kmh: Double, at seconds: Double = 0, accuracy: Double = 8) -> CLLocation {
+        CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 8,
+                   course: 0, speed: kmh / 3.6, timestamp: Date(timeIntervalSince1970: seconds))
+    }
+
+    private func progress(_ meters: Double, step: Int = 0) -> NavigationProgress {
+        NavigationProgress(stepIndex: step, distanceToManeuverMeters: meters, remainingDistanceMeters: meters + 800,
+                           remainingDurationSeconds: 100, hasArrived: false)
+    }
+
+    func testAutoZoomCruiseAndApproachByDistanceAndTime() {
+        for (kmh, meters, expected): (Double, Double, Double) in [
+            (5, 1500, 550), (20, 1500, 700), (40, 1500, 900), (60, 1500, 1200),
+            (80, 1500, 1800), (100, 1500, 2200), (120, 1500, 2800),
+            (80, 500, 1000), (60, 200, 600), (60, 50, 400),
+            (108, 150, 400), (108, 360, 600)
+        ] {
+            var policy = NavigationAutoZoom()
+            let target = policy.target(mode: .driving, fix: zoomFix(kmh), progress: progress(meters), current: 3500)
+            XCTAssertEqual(target ?? 0, expected, accuracy: 0.1)
+        }
+    }
+
+    func testAutoZoomIgnoresSmallSpeedChangesStopsAndPoorFixes() {
+        var policy = NavigationAutoZoom()
+        let far = progress(2000)
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(100), progress: far, current: 900), 2200)
+        for fix in [zoomFix(102, at: 1), zoomFix(0, at: 2), zoomFix(-4, at: 3),
+                    zoomFix(20, at: 4, accuracy: 60), zoomFix(10, at: 0)] {
+            XCTAssertNil(policy.target(mode: .driving, fix: fix, progress: far, current: 2200))
+        }
+        var offRoute = progress(15)
+        offRoute.isOffRoute = true
+        XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(60, at: 5), progress: offRoute, current: 2200))
+        let smoothed = policy.target(mode: .driving, fix: zoomFix(30, at: 2), progress: far, current: 2200)
+        XCTAssertGreaterThan(smoothed ?? 0, 1200)
+        XCTAssertLessThan(smoothed ?? 2200, 2100)
+    }
+
+    func testAutoZoomHoldsThroughConsecutiveManeuversThenReleases() {
+        var policy = NavigationAutoZoom()
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(50), progress: progress(40), current: 900), 400)
+        for t in [1.0, 5.0] {
+            XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(50, at: t), progress: progress(100, step: 1), current: 400))
+        }
+        for t in [6.0, 8.0] {
+            XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(50, at: t), progress: progress(2000, step: 2), current: 400))
+        }
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(50, at: 9), progress: progress(1900, step: 2), current: 400), 1050)
+    }
+
+    func testAutoZoomWalkingArrivalAndTransit() {
+        var policy = NavigationAutoZoom()
+        XCTAssertNil(policy.target(mode: .transit, fix: zoomFix(30), progress: progress(20), current: 900))
+        XCTAssertEqual(policy.target(mode: .walking, fix: zoomFix(4), progress: progress(500), current: 900), 600)
+        XCTAssertEqual(policy.target(mode: .walking, fix: zoomFix(4, at: 1), progress: progress(15), current: 600), 250)
+        var arrived = progress(0)
+        arrived.hasArrived = true
+        var driving = NavigationAutoZoom()
+        XCTAssertEqual(driving.target(mode: .driving, fix: zoomFix(0), progress: arrived, current: 900), 350)
+    }
+
     func testManualZoomLimitsAndInvalidDistances() {
         XCTAssertEqual(NavigationCameraFraming.clampedDistance(120), 250)
         XCTAssertEqual(NavigationCameraFraming.clampedDistance(4_500), 4_000)

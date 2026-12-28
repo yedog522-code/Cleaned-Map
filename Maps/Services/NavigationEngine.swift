@@ -7,6 +7,7 @@ struct NavigationProgress: Equatable {
     var remainingDistanceMeters: Double
     var remainingDurationSeconds: Double
     var hasArrived: Bool
+    var isOffRoute: Bool = false
 }
 
 /// Matches a live location fix to a planned route and produces turn-by-turn progress.
@@ -89,7 +90,8 @@ struct NavigationEngine {
             distanceToManeuverMeters: distanceToManeuver,
             remainingDistanceMeters: remainingDistance,
             remainingDurationSeconds: remainingDuration,
-            hasArrived: arrived
+            hasArrived: arrived,
+            isOffRoute: offRoute
         )
     }
 
