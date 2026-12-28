@@ -791,6 +791,50 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(session.currentNavigationStep?.instruction, "到达目的地")
     }
 
+    func testSlowDirectionsWhileMovingDoNotLoopOrUndoRecenter() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let end = GeoPoint(latitude: 30.30, longitude: 120.1551)
+        let locations = [
+            hangzhou,
+            CLLocationCoordinate2D(latitude: 30.2751, longitude: 120.1551),
+            CLLocationCoordinate2D(latitude: 30.2761, longitude: 120.1551)
+        ]
+        var calls = 0
+        provider.routeHandler = { [weak session] mode in
+            let origin = locations[min(calls, locations.count - 1)]
+            calls += 1
+            // Each delayed response arrives after another 100 m of travel.
+            if calls < locations.count {
+                session?.locationService.accept(Self.fix(locations[calls]))
+            }
+            return [PlannedRoute(id: "moving", name: "路线", distanceMeters: 2500, durationSeconds: 300,
+                                 coordinates: [GeoPoint(origin), end], steps: [], mode: mode)]
+        }
+        session.startDirections(to: .fromCoordinate(end.coordinate))
+        session.recenterOnUser()
+        try await waitFor { !session.isPlanningRoute && session.selectedRoute != nil }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(session.selectedRoute?.coordinates.first, GeoPoint(locations[1]))
+        XCTAssertTrue(session.cameraPosition.followsUserLocation)
+        session.locationService.accept(Self.fix(locations[2]))
+        XCTAssertFalse(session.isPlanningRoute)
+        session.locationService.accept(Self.fix(.init(latitude: 30.2771, longitude: 120.1551)))
+        try await waitFor { !session.isPlanningRoute && calls >= 3 }
+        XCTAssertEqual(calls, 3)
+        XCTAssertTrue(session.cameraPosition.followsUserLocation)
+    }
+
+    func testPanDuringFirstFixWaitSurvivesRouteResponse() async throws {
+        let session = makeSession(provider: MockMapProvider(), withFix: false)
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
+        session.userDidPanMap()
+        let position = session.cameraPosition
+        session.locationService.accept(Self.fix(hangzhou))
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(session.cameraPosition, position)
+    }
+
     func testReplanningSameTripPreservesSelectedRouteIndex() async throws {
         let provider = MockMapProvider()
         provider.routeHandler = { mode in

@@ -77,7 +77,9 @@ final class MapSession {
     private var provider: MapDataProvider
     private let amapTransitProvider: MapDataProvider
     private var routeAwaitingFix = false
-    private var lastRouteOrigin: CLLocationCoordinate2D?
+    private enum RouteTrigger { case request, firstFix, movement }
+    @ObservationIgnored private var routeTrigger: RouteTrigger = .request
+    @ObservationIgnored private var routeRefreshAnchor: CLLocationCoordinate2D?
     private var lastRouteDestinationID: String?
     private var lastRouteMode: TransportMode?
     @ObservationIgnored private var headingCameraTask: Task<Void, Never>?
@@ -264,10 +266,9 @@ final class MapSession {
         }
         if panel == .directions, !isPlanningRoute {
             if routeAwaitingFix {
-                planRoutes()
-            } else if let planned = lastRouteOrigin,
-                      GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
-                planRoutes()
+                planRoutes(trigger: .firstFix)
+            } else if shouldRefreshRoute(at: coordinate) {
+                planRoutes(trigger: .movement)
             }
         }
 
@@ -791,12 +792,24 @@ final class MapSession {
     }
 
     func planRoutes() {
+        planRoutes(trigger: .request)
+    }
+
+    private func shouldRefreshRoute(at coordinate: CLLocationCoordinate2D) -> Bool {
+        guard let routeRefreshAnchor else { return false }
+        return GeoPoint(routeRefreshAnchor).distance(to: GeoPoint(coordinate)) > 45
+    }
+
+    private func planRoutes(trigger: RouteTrigger) {
         if panel == .navigation {
             stopNavigation()
             panel = .directions
         }
         guard panel == .directions, let destination = selectedPlace else { return }
         cancelRouteWork(clearResults: true)
+        routeTrigger = trigger
+        // Automatic retries inherit any pan or recenter since the original request.
+        if trigger == .request { mayFitResponse = true }
         let token = routeGeneration.value
         let mode = transportMode
         detent = .large
@@ -814,9 +827,8 @@ final class MapSession {
         // Recheck permission and keep continuous updates running for origin changes.
         locationService.requestFreshFix()
         guard routeGeneration.isCurrent(token) else { return }
-        lastRouteOrigin = origin
+        routeRefreshAnchor = origin
         isPlanningRoute = true
-        mayFitResponse = true
         let useAMapTransit = mode == .transit && settings.dataSource == .appleMapKit && settings.hasAMapKey
         let planner = useAMapTransit ? amapTransitProvider : provider
         routeTask = Task { [weak self] in
@@ -844,7 +856,7 @@ final class MapSession {
                       self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 self.isPlanningRoute = false
                 // Movement must not immediately replay a paused request or its fallback.
-                if MapDataError.shouldPauseLookups(fallback.error ?? error) { self.lastRouteOrigin = nil }
+                if MapDataError.shouldPauseLookups(fallback.error ?? error) { self.routeRefreshAnchor = nil }
                 self.showsTransitAssistActions = mode == .transit
                 self.routeError = Self.routeFailureMessage(
                     error: error,
@@ -944,12 +956,14 @@ final class MapSession {
         showsTransitAssistActions = routes.first?.isETAOnly == true
         transitAssistMessage = routes.first?.sourceLabel
         detent = .large
-        if let plannedOrigin = lastRouteOrigin,
-           let current = locationService.coordinate,
-           panel == .directions,
-           GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
-            planRoutes()
-            return
+        if let current = locationService.freshCoordinate, shouldRefreshRoute(at: current) {
+            // A slow network can let the user move another 45 m on every request.
+            // Allow one catch-up, then show its result until the next 45 m of travel.
+            if routeTrigger != .movement, !locationService.isBackgrounded {
+                planRoutes(trigger: .movement)
+                return
+            }
+            routeRefreshAnchor = current
         }
         if mayFitResponse {
             followMode = .none
@@ -1127,7 +1141,7 @@ final class MapSession {
         routeTask?.cancel()
         routeTask = nil
         routeAwaitingFix = false
-        lastRouteOrigin = nil
+        routeRefreshAnchor = nil
         _ = routeGeneration.bump()
         isPlanningRoute = false
         if clearResults {
