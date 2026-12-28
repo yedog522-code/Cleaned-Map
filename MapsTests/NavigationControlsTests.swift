@@ -262,6 +262,42 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.mapCameraPitch, 0, accuracy: 0.001)
     }
 
+    func testStationaryFixKeepsMeasuredPitchUntilCameraActuallyChanges() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        let position = session.cameraPosition
+        let progress = session.navigationProgress
+        var measured = try XCTUnwrap(position.camera)
+        measured.pitch = 40
+        session.updateMapCamera(measured)
+        session.locationService.accept(CLLocation(
+            coordinate: hangzhou, altitude: 0, horizontalAccuracy: 6, verticalAccuracy: 8, timestamp: Date()
+        ))
+        XCTAssertEqual(session.cameraPosition, position)
+        XCTAssertEqual(session.mapCameraPitch, 40)
+        XCTAssertEqual(session.navigationProgress, progress)
+        session.locationService.accept(CLLocation(
+            coordinate: hangzhou, altitude: 0, horizontalAccuracy: 6, verticalAccuracy: 8,
+            course: 60, speed: 2, timestamp: Date()
+        ))
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 60)
+        XCTAssertEqual(session.navigationProgress, progress)
+    }
+
+    func testEndingNavigationResetsPitchAndIgnoresLateCameraUpdates() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        let lastCamera = try XCTUnwrap(session.cameraPosition.camera)
+        XCTAssertGreaterThan(session.mapCameraPitch, 0)
+        session.endNavigation()
+        XCTAssertEqual(session.mapCameraPitch, 0)
+        session.updateMapCamera(lastCamera)
+        XCTAssertEqual(session.mapCameraPitch, 0)
+        session.startNavigation()
+        XCTAssertNotNil(session.navigationProgress)
+        XCTAssertEqual(session.mapCameraPitch, NavigationCameraFraming.threeDPitch)
+        session.endNavigation()
+    }
+
     func testNavigationPerspectiveSwitchesPitchImmediately() async throws {
         let session = try await navigatingSession(mode: .driving)
         XCTAssertEqual(session.navigationPerspective, .threeD)

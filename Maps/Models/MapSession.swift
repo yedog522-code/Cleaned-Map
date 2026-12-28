@@ -60,6 +60,7 @@ final class MapSession {
     var navigationStepIndex = 0
     private(set) var navigationProgress: NavigationProgress?
     @ObservationIgnored private var navigationEngine: NavigationEngine?
+    @ObservationIgnored private var lastMatchedPoint: GeoPoint?
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -378,9 +379,9 @@ final class MapSession {
         if panel == .navigation {
             navigationCamera = camera
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+            updateMapCameraPitch(camera.pitch)
         }
         updateMapCameraHeading(camera.heading)
-        updateMapCameraPitch(camera.pitch)
     }
 
     func updateMapCameraPitch(_ pitch: Double) {
@@ -1058,6 +1059,7 @@ final class MapSession {
         navigationProgress = nil
         navigationCamera = nil
         navigationEngine = nil
+        lastMatchedPoint = nil
         mapCameraPitch = 0
         cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
@@ -1219,8 +1221,9 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
-        mapCameraPitch = NavigationArrowPerspective.clampedPitch(framed.pitch)
-        if cameraPosition.camera != framed { cameraPosition = .camera(framed) }
+        guard cameraPosition.camera != framed else { return }
+        updateMapCameraPitch(framed.pitch)
+        cameraPosition = .camera(framed)
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.
@@ -1341,6 +1344,11 @@ final class MapSession {
 
     private func updateNavigationProgress(coordinate: CLLocationCoordinate2D) {
         guard let navigationEngine else { return }
+        // Course, zoom and ETA may change while the coordinate is identical.
+        // Only skip the geometry match, never the camera or activity update.
+        let point = GeoPoint(coordinate)
+        guard point != lastMatchedPoint else { return }
+        lastMatchedPoint = point
         let progress = navigationEngine.progress(
             from: coordinate,
             previousStepIndex: navigationStepIndex
