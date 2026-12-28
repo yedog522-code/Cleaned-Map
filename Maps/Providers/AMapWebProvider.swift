@@ -10,6 +10,7 @@ final class AMapWebProvider: MapDataProvider {
     let source: MapDataSource = .amap
     private let settings: SettingsStore
     private let session: URLSession
+    private var backfillPause: (until: ContinuousClock.Instant, error: MapDataError)?
 
     init(settings: SettingsStore, session: URLSession = .shared) {
         self.settings = settings
@@ -59,6 +60,14 @@ final class AMapWebProvider: MapDataProvider {
             try Task.checkCancellation()
             return try await around(keywords: category.amapKeywords, types: nil, near: coordinate, radius: 15_000)
         }
+    }
+
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
+        // Resolving a limited detail can still save a pin and schedule a new backfill.
+        // Only speculative requests wait. Explicit searches and retries remain available.
+        if let pause = backfillPause, ContinuousClock.now < pause.until { throw pause.error }
+        let results = try await search(query: place.name, near: place.coordinate, region: nil)
+        return POIIconResolver.bestCategoryMatch(for: place, in: results)
     }
 
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
@@ -345,16 +354,19 @@ final class AMapWebProvider: MapDataProvider {
         let request = URLRequest(url: url, timeoutInterval: 15)
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 429 { throw MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。") }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let json, (200...299).contains(status), AMapJSON.statusOK(json) { return json }
+        let error = status == 429
+            ? MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。")
+            : json.map(AMapJSON.serviceError)
+        if let error, case .amapRateLimited = error {
+            backfillPause = (.now + .seconds(15), error)
+            throw error
+        }
+        guard (200...299).contains(status) else {
             throw MapDataError.network("高德服务暂时无法连接，请稍后重试。")
         }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MapDataError.network("高德返回了无法解析的数据")
-        }
-        guard AMapJSON.statusOK(json) else {
-            throw AMapJSON.serviceError(json)
-        }
-        return json
+        throw error ?? MapDataError.network("高德返回了无法解析的数据")
     }
 }

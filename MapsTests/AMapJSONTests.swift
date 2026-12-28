@@ -72,11 +72,15 @@ final class AMapJSONTests: XCTestCase {
             (10021, "CUQPS_HAS_EXCEEDED_THE_LIMIT"),
             (10029, "ABROAD_DAILY_QUERY_OVER_LIMIT"),
             (10044, "USER_DAILY_QUERY_OVER_LIMIT"),
-            (10045, "USER_ABROAD_DAILY_QUERY_OVER_LIMIT")
+            (10045, "USER_ABROAD_DAILY_QUERY_OVER_LIMIT"),
+            (40000, "QUOTA_PLAN_RUN_OUT"),
+            (40002, "SERVICE_EXPIRED"),
+            (40003, "ABROAD_QUOTA_PLAN_RUN_OUT")
         ]
         for (code, info) in limits {
             let responses: [[String: Any]] = [
-                ["info": info], ["infocode": String(code)], ["info": [], "infocode": code]
+                ["info": info], ["infocode": String(code)], ["info": [], "infocode": code],
+                ["info": "服务受限", "infocode": code]
             ]
             for response in responses {
                 let error = AMapJSON.serviceError(response)

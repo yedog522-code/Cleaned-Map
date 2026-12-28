@@ -20,11 +20,6 @@ protocol MapDataProvider: AnyObject {
 }
 
 extension MapDataProvider {
-    func lookupStructuredCategory(for place: Place) async throws -> Place? {
-        let results = try await search(query: place.name, near: place.coordinate, region: nil)
-        return POIIconResolver.bestCategoryMatch(for: place, in: results)
-    }
-
     func lookupSuggestionCategory(_ suggestion: SearchSuggestion) async throws -> SearchSuggestion {
         suggestion
     }

@@ -821,6 +821,35 @@ final class MapSessionCancellationTests: XCTestCase {
         }
     }
 
+    func testFirstFixAndMovementDoNotReplayPausedSearchOrFallback() async throws {
+        let apple = MockMapProvider()
+        let amap = MockMapProvider()
+        let session = makeSession(provider: apple, withFix: false, transit: amap)
+        session.setAMapKey("fixture")
+        apple.searchError = MapDataError.throttled
+        session.submitSearch("公园")
+        try await waitFor { !session.isSearching }
+        session.locationService.accept(Self.fix(hangzhou))
+        XCTAssertFalse(session.isSearching)
+        XCTAssertNotNil(session.searchError)
+        apple.searchError = nil
+        session.retrySearch()
+        try await waitFor { !session.isSearching }
+        XCTAssertEqual(apple.searchQueries.count, 2)
+
+        apple.routeError = MapDataError.noResults
+        amap.routeError = MapDataError.amapRateLimited("余额耗尽")
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
+        try await waitFor { !session.isPlanningRoute }
+        session.locationService.accept(Self.fix(.init(latitude: 30.276, longitude: 120.1551)))
+        XCTAssertFalse(session.isPlanningRoute)
+        XCTAssertEqual(session.routeError, "余额耗尽")
+        amap.routeError = nil
+        session.planRoutes()
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(amap.routeModes, [.driving, .driving])
+    }
+
     func testOfflineMapKitFailureSkipsFallbackAndKeepsNetworkMessage() async throws {
         let apple = MockMapProvider()
         let amap = MockMapProvider()

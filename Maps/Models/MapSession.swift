@@ -539,6 +539,7 @@ final class MapSession {
             } catch {
                 guard self.canApplySearch(token, in: .results) else { return }
                 self.isSearching = false
+                if MapDataError.shouldPauseLookups(error) { self.searchAwaitingFirstFix = false }
                 self.searchError = MapDataError.searchFailure(error).errorDescription
             }
         }
@@ -818,6 +819,8 @@ final class MapSession {
                 guard !fallback.succeeded,
                       self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 self.isPlanningRoute = false
+                // Movement must not immediately replay a paused request or its fallback.
+                if MapDataError.shouldPauseLookups(fallback.error ?? error) { self.lastRouteOrigin = nil }
                 self.showsTransitAssistActions = mode == .transit
                 self.routeError = Self.routeFailureMessage(
                     error: error,

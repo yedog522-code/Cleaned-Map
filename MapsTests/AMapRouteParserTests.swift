@@ -301,6 +301,34 @@ final class AMapRouteParserTests: XCTestCase {
     }
 
     @MainActor
+    func testExhaustedBalanceStopsTransitFallbackAndAutomaticPinBackfill() async throws {
+        try await withLimitedProvider(["HTTP_403_QUOTA", "ABROAD_QUOTA_PLAN_RUN_OUT"]) { provider, _ in
+            let origin = CLLocationCoordinate2D(latitude: 30.25, longitude: 120.16)
+            let destination = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18))
+            do {
+                _ = try await provider.routes(from: origin, to: destination, mode: .transit)
+                XCTFail("An exhausted balance must stop transit fallback")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("余额"))
+            }
+            let pin = try await provider.resolve(
+                .init(id: "station", title: "车站", subtitle: "杭州", point: destination.point, poiId: "B0001"),
+                near: nil
+            )
+            XCTAssertNil(pin.cityCode)
+            do {
+                _ = try await provider.lookupStructuredCategory(for: pin)
+                XCTFail("Automatic category lookup should be paused")
+            } catch {
+                XCTAssertTrue(MapDataError.shouldPauseLookups(error))
+            }
+            // Explicit requests are still allowed.
+            let address = try await provider.reverseGeocode(origin)
+            XCTAssertEqual(address.cityCode, "0571")
+        }
+    }
+
+    @MainActor
     func testLimitedPlaceDetailKeepsTheKnownPinWithoutCallingReverseGeocode() async throws {
         let limits = ["ACCESS_TOO_FREQUENT", "CKQPS_HAS_EXCEEDED_THE_LIMIT", "CUQPS_HAS_EXCEEDED_THE_LIMIT"]
         try await withLimitedProvider(limits) { provider, _ in
@@ -478,8 +506,16 @@ private final class LimitedFixtureProtocol: URLProtocol {
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
             }
-            status = info == "HTTP_429" ? 429 : 200
-            json = status == 429 ? "{}" : #"{"status":"0","info":"\#(info)"}"#
+            if info == "HTTP_403_QUOTA" || info == "ABROAD_QUOTA_PLAN_RUN_OUT" {
+                XCTAssertNotEqual(url.path, "/v5/place/around")
+            }
+            if info == "HTTP_403_QUOTA" {
+                status = 403
+                json = #"{"status":"0","info":"余额耗尽","infocode":40000}"#
+            } else {
+                status = info == "HTTP_429" ? 429 : 200
+                json = status == 429 ? "{}" : #"{"status":"0","info":"\#(info)"}"#
+            }
         default:
             XCTFail("Unexpected follow-up call to \(url.path)")
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
