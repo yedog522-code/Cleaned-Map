@@ -75,12 +75,9 @@ struct RootView: View {
                 .environment(\.mapsUIStyle, session.settings.uiStyle)
         }
         .sheet(isPresented: $session.showProfileSheet) {
-            ProfileSettingsView(session: session)
+            profileSettings
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .presentationBackground {
-                    sheetPresentationBackground(session.settings.uiStyle)
-                }
                 .environment(\.mapsUIStyle, session.settings.uiStyle)
         }
         .onAppear {
@@ -106,6 +103,19 @@ struct RootView: View {
             session.settings.uiStyle = style
         } else {
             storedUIStyle = session.settings.uiStyle.rawValue
+        }
+    }
+
+    @ViewBuilder
+    private var profileSettings: some View {
+        let content = ProfileSettingsView(session: session)
+        if #available(iOS 26.0, *) {
+            // Let the system sheet follow the display corners without a second outline.
+            content
+        } else {
+            content.presentationBackground {
+                sheetPresentationBackground(session.settings.uiStyle)
+            }
         }
     }
 
