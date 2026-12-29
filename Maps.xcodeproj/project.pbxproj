@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		75E1778E18C547C7AE2CDAA4 /* MapsGitRevision.json in Resources */ = {isa = PBXBuildFile; fileRef = D9C8DE939D2145838D79CA64 /* MapsGitRevision.json */; };
 		01F2EAC76C7760E0A962A1D0 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670BD42BB74E69F9320E88BE /* Models.swift */; };
 		0B43D868FB3B263ED185ED3A /* RequestGenerationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */; };
 		F821A0F22387480DBB12AEE6 /* SettingsBuildTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */; };
@@ -93,6 +94,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D9C8DE939D2145838D79CA64 /* MapsGitRevision.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = MapsGitRevision.json; sourceTree = DERIVED_FILE_DIR; };
 		02DAA84EA96C602FF467A778 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		047F55D45AEFCCD96AB64C84 /* LiquidGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlass.swift; sourceTree = "<group>"; };
 		0F4FF32286FD783ADE0ED6CB /* RequestGeneration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestGeneration.swift; sourceTree = "<group>"; };
@@ -341,7 +343,6 @@
 			buildPhases = (
 				A4AFBC5FE3ACC8A6DF51825F /* Sources */,
 				9BC911D0D35E21939A147CB3 /* Resources */,
-				75E1778E18C547C7AE2CDAA4 /* Write Git Revision */,
 				C1A71E10B2C34D5E6F708111 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -421,34 +422,13 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				75E1778E18C547C7AE2CDAA4 /* MapsGitRevision.json in Resources */,
 				2B07998A824E99CE036E80DB /* Assets.xcassets in Resources */,
 				2A28F3D45BFC666B9B97CA2A /* Preview Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		75E1778E18C547C7AE2CDAA4 /* Write Git Revision */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-				"$(SRCROOT)/Scripts/WriteGitRevision.sh",
-				"$(SRCROOT)",
-			);
-			name = "Write Git Revision";
-			outputPaths = (
-				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MapsGitRevision.json",
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "/bin/sh \"$SCRIPT_INPUT_FILE_0\"\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		27BEAFB43CF0FF8BC21B8A16 /* Sources */ = {

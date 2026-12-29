@@ -26,16 +26,13 @@ targets:
       - target: MapsWidgets
         embed: true
     postBuildScripts:
-      - name: Write Git Revision
-        basedOnDependencyAnalysis: false
-        showEnvVars: false
+      - name: Copy Git Revision
         inputFiles:
-          - $(SRCROOT)/Scripts/WriteGitRevision.sh
-          - $(SRCROOT)
+          - $(DERIVED_FILE_DIR)/MapsGitRevision.json
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MapsGitRevision.json
         script: |
-          /bin/sh "$SCRIPT_INPUT_FILE_0"
+          /bin/cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
     info:
       path: Maps/Info.plist
       properties:
@@ -127,3 +124,23 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
         SWIFT_EMIT_LOC_STRINGS: YES
+schemes:
+  Maps:
+    build:
+      targets:
+        Maps: all
+      preActions:
+        - name: Capture Git revision
+          settingsTarget: Maps
+          script: |
+            /bin/sh "$SRCROOT/Scripts/WriteGitRevision.sh"
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - MapsTests
+    profile:
+      config: Release
+    archive:
+      config: Release
