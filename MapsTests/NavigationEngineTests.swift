@@ -5,6 +5,43 @@ import XCTest
 final class NavigationEngineTests: XCTestCase {
     private let hangzhouWGS = CLLocationCoordinate2D(latitude: 30.3195, longitude: 120.1410)
 
+    func testDetectorRequiresIndependentAccurateMovingFixesAndHonorsCooldown() {
+        var detector = OffRouteDetector()
+        var progress = NavigationProgress(stepIndex: 0, distanceToManeuverMeters: 1_000,
+                                          remainingDistanceMeters: 3_000, remainingDurationSeconds: 150,
+                                          hasArrived: false, isOffRoute: true, distanceOffRouteMeters: 60)
+        func feed(_ second: Int, accuracy: Double = 5, moving: Bool = true) -> Bool {
+            let coordinate = MapSession.coordinate(hangzhouWGS, movedMeters: moving ? Double(second * 10) : 0,
+                                                  bearingDegrees: 0)
+            let fix = CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: accuracy,
+                                 verticalAccuracy: 5, timestamp: Date(timeIntervalSince1970: Double(second)))
+            return detector.shouldReplan(fix: fix, progress: progress)
+        }
+        for i in 0...3 { XCTAssertFalse(feed(i, moving: false)) }
+        for i in 4...7 { XCTAssertFalse(feed(i, accuracy: 32)) }
+        XCTAssertFalse(feed(8))
+        XCTAssertFalse(feed(8))
+        XCTAssertFalse(feed(9))
+        XCTAssertFalse(feed(16))
+        XCTAssertFalse(feed(17))
+        XCTAssertTrue(feed(18))
+        for i in 19...42 { XCTAssertFalse(feed(i)) }
+        XCTAssertFalse(feed(43))
+        XCTAssertFalse(feed(44))
+        XCTAssertTrue(feed(45))
+        progress.hasArrived = true
+        for i in 80...83 { XCTAssertFalse(feed(i)) }
+    }
+
+    func testKnownDatumCannotSnapDetourBackOntoParallelRoute() {
+        var route = sampleRoute(usingGCJ: false)
+        route.usesGCJGeometry = false
+        let shifted = CoordinateTransform.wgs84ToGcj02(route.coordinates[0].coordinate)
+        let progress = NavigationEngine(route: route).progress(from: shifted, previousStepIndex: 0)
+        XCTAssertGreaterThan(progress.distanceOffRouteMeters ?? 0, 200)
+        XCTAssertTrue(progress.isOffRoute)
+    }
+
     func testStepsAdvanceAndRemainingValuesFallAsUserMoves() {
         let route = sampleRoute(usingGCJ: false)
         let start = NavigationEngine.progress(along: route, from: route.coordinates[0].coordinate, previousStepIndex: 0)

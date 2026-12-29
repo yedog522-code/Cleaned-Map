@@ -3,6 +3,18 @@ import XCTest
 
 @MainActor
 final class NavigationLiveActivityTests: XCTestCase {
+    func testRouteSwitchForcesImmediateActivityUpdateWithSameInstruction() async throws {
+        let first = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+        var next = first
+        next.remainingTimeSeconds = 188
+        var published: [NavigationActivityAttributes.ContentState] = []
+        let updates = NavigationActivityUpdates(initial: first) { published.append($0) }
+        updates.submit(next, force: true)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(published, [next])
+        updates.cancel()
+    }
+
     func testCompactDistanceAndRemainingTimeFormatting() {
         XCTAssertEqual(NavigationLiveActivityFormatting.compactDistance(147), "147米")
         XCTAssertEqual(NavigationLiveActivityFormatting.compactDistance(12.4), "12米")

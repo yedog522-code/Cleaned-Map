@@ -80,6 +80,7 @@ final class NavigationActivityUpdates {
     private var lastState: State
     private var lastPublishedAt = Date()
     private var pending: State?
+    private var forcePending = false
     private var task: Task<Void, Never>?
     private var deferredUpdate: Task<Void, Never>?
 
@@ -88,13 +89,14 @@ final class NavigationActivityUpdates {
         self.publish = publish
     }
 
-    func submit(_ state: State) {
+    func submit(_ state: State, force: Bool = false) {
         if task != nil {
+            forcePending = forcePending || force
             pending = state
             return
         }
         let now = Date()
-        guard NavigationLiveActivityThrottle.shouldPublish(
+        guard force || NavigationLiveActivityThrottle.shouldPublish(
             previous: lastState, next: state, lastPublishedAt: lastPublishedAt, now: now
         ) else {
             // A final fix can arrive inside the throttle window, followed by
@@ -132,13 +134,16 @@ final class NavigationActivityUpdates {
 
     private func submitPending() {
         guard let latest = pending else { return }
+        let force = forcePending
+        forcePending = false
         pending = nil
-        submit(latest)
+        submit(latest, force: force)
     }
 
     private func clearDeferredUpdate() {
         deferredUpdate?.cancel()
         deferredUpdate = nil
+        forcePending = false
         pending = nil
     }
 
@@ -203,11 +208,12 @@ final class NavigationLiveActivityManager {
     func update(
         destinationName: String,
         transportModeTitle: String,
-        state: NavigationActivityAttributes.ContentState
+        state: NavigationActivityAttributes.ContentState,
+        force: Bool = false
     ) {
         guard isRunning else { return }
         if let updates {
-            updates.submit(state)
+            updates.submit(state, force: force)
             return
         }
         if startInFlight {

@@ -10,6 +10,7 @@ struct NavigationProgress: Equatable {
     var isOffRoute: Bool = false
     /// The matcher can advance before the user physically passes the junction.
     var distanceToAnnouncedTurnMeters: Double? = nil
+    var distanceOffRouteMeters: Double? = nil
 
     var nextTurnMeters: Double { distanceToAnnouncedTurnMeters ?? distanceToManeuverMeters }
 }
@@ -69,7 +70,7 @@ struct NavigationEngine {
             && (nearEnd || snap.distanceAlong >= snap.routeLength * 0.8)
 
         let previous = route.steps.indices.contains(previousStepIndex) ? previousStepIndex : 0
-        let offRoute = snap.distanceOff > Self.datumSwitchAlignedOnRouteMeters || (nearEnd && !arrived)
+        let offRoute = snap.distanceOff > (route.mode == .driving ? OffRouteDetector.minimumDeviation : Self.datumSwitchAlignedOnRouteMeters) || (nearEnd && !arrived)
         // Advancing is monotonic. A bad fix must not permanently skip a turn.
         let stepIndex = offRoute ? previous : max(previous, Self.currentStepIndex(
             along: snap.distanceAlong, ends: ends, lastIndex: lastIndex
@@ -101,7 +102,8 @@ struct NavigationEngine {
             remainingDurationSeconds: remainingDuration,
             hasArrived: arrived,
             isOffRoute: offRoute,
-            distanceToAnnouncedTurnMeters: announcedTurn
+            distanceToAnnouncedTurnMeters: announcedTurn,
+            distanceOffRouteMeters: snap.distanceOff
         )
     }
 
@@ -353,5 +355,50 @@ struct NavigationEngine {
         let dx = px - t * bx
         let dy = py - t * by
         return (t, hypot(dx, dy))
+    }
+}
+
+// Use GPS time for debounce. Repeated callbacks, stale batches and poor
+// horizontal accuracy cannot substitute for independent off-route fixes.
+struct OffRouteDetector {
+    static let minimumDeviation: Double = 45
+    static let cooldown: TimeInterval = 25
+    private var first: CLLocation?
+    private var lastTime: Date?
+    private var count = 0
+    private var retryAfter = Date.distantPast
+
+    mutating func resetSamples() {
+        first = nil
+        lastTime = nil
+        count = 0
+    }
+
+    mutating func pause(until date: Date) {
+        retryAfter = max(retryAfter, date)
+        resetSamples()
+    }
+
+    mutating func shouldReplan(fix: CLLocation, progress: NavigationProgress) -> Bool {
+        let time = fix.timestamp
+        guard time >= retryAfter, !progress.hasArrived,
+              let distance = progress.distanceOffRouteMeters, distance.isFinite,
+              (0...35).contains(fix.horizontalAccuracy),
+              distance > max(Self.minimumDeviation, 2 * fix.horizontalAccuracy) else {
+            resetSamples()
+            return false
+        }
+        if let lastTime {
+            let interval = time.timeIntervalSince(lastTime)
+            if interval < 0.5 { return false }
+            if interval > 6 { resetSamples() }
+        }
+        if first == nil { first = fix }
+        lastTime = time
+        count += 1
+        guard let first, count >= 3, time.timeIntervalSince(first.timestamp) >= 2,
+              fix.distance(from: first) >= max(8, fix.horizontalAccuracy) else { return false }
+        pause(until: time.addingTimeInterval(Self.cooldown))
+        return true
     }
 }

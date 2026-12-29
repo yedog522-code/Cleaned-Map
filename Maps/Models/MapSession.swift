@@ -61,8 +61,20 @@ final class MapSession {
     private(set) var navigationProgress: NavigationProgress?
     @ObservationIgnored private var navigationEngine: NavigationEngine?
     @ObservationIgnored private var lastMatchedPoint: GeoPoint?
+    private(set) var tripStart: GeoPoint?
+    private(set) var isRerouting = false
+    private(set) var rerouteUnavailable = false
+    var rerouteStatus: String? {
+        if isRerouting { return "正在重新规划…" }
+        if rerouteUnavailable { return "暂时无法重新规划" }
+        return nil
+    }
     private(set) var motionHeading: CLLocationDirection?
     @ObservationIgnored private var drivingHeading = DrivingHeading()
+    @ObservationIgnored private var deviation = OffRouteDetector()
+    @ObservationIgnored private var navigationRequest: Task<Void, Never>?
+    @ObservationIgnored private var navigationGeneration = RequestGeneration()
+    @ObservationIgnored private var nextAlternativesRequest = Date.distantPast
     @ObservationIgnored private var etaTask: Task<Void, Never>?
     @ObservationIgnored private var nextETARequest = Date.distantPast
     @ObservationIgnored private var trafficEstimate: DrivingETA?
@@ -258,6 +270,7 @@ final class MapSession {
     }
 
     private func refreshProvider() {
+        cancelNavigationRequest()
         cancelETA()
         cancelSearchWork()
         cancelRouteWork(clearResults: panel == .directions)
@@ -334,6 +347,7 @@ final class MapSession {
                 motionHeading = drivingHeading.update(fix, compass: locationService.headingDegrees)
             }
             updateNavigationProgress(coordinate: coordinate)
+            checkForDeviation()
             refreshDrivingETA()
             scheduleAutoReturn()
             updateNavigationLiveActivity()
@@ -1209,6 +1223,8 @@ final class MapSession {
             return
         }
         navigationEngine = NavigationEngine(route: route)
+        tripStart = NavigationEngine.routeGeometry(route).first ?? locationService.coordinate.map(GeoPoint.init)
+        nextAlternativesRequest = .distantPast
         panel = .navigation
         detent = .collapsed
         searchResults = selectedPlace.map { [$0] } ?? []
@@ -1238,13 +1254,17 @@ final class MapSession {
 
     private func stopNavigation() {
         guard panel == .navigation else { return }
+        cancelNavigationRequest()
         cancelAutoReturn()
         cancelETA()
         touchingMap = false
         gesturePanned = false
         gestureStartCenter = nil
+        deviation = OffRouteDetector()
+        rerouteUnavailable = false
         drivingHeading = DrivingHeading()
         motionHeading = nil
+        tripStart = nil
         followMode = .none
         navigationMapOrientation = .compass
         navigationPerspective = .threeD
@@ -1597,17 +1617,27 @@ final class MapSession {
         )
     }
 
-    private func updateNavigationLiveActivity() {
+    private func updateNavigationLiveActivity(force: Bool = false) {
         guard panel == .navigation else { return }
         NavigationLiveActivityManager.shared.update(
             destinationName: selectedPlace?.name ?? "目的地",
             transportModeTitle: transportMode.title,
-            state: currentLiveActivityState()
+            state: currentLiveActivityState(),
+            force: force
         )
     }
 
     private func currentLiveActivityState() -> NavigationActivityAttributes.ContentState {
         let arrived = navigationProgress?.hasArrived == true
+        if let rerouteStatus, !arrived {
+            // Never present a stale turn or a misleading "0 m" during a detour.
+            return NavigationActivityAttributes.ContentState(
+                maneuverInstruction: "偏离路线，\(rerouteStatus)",
+                maneuverSymbolName: "arrow.triangle.turn.up.right.diamond",
+                distanceToManeuverMeters: -1, remainingTimeSeconds: -1,
+                remainingDistanceMeters: -1, etaText: "—", hasArrived: false
+            )
+        }
         return NavigationLiveActivityFormatting.contentState(
             instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
             symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
@@ -1639,7 +1669,7 @@ extension MapSession {
     /// Only calibrate the preferred Apple route, and only when distance agrees.
     private func refreshDrivingETA() {
         guard transportMode == .driving, panel == .directions || panel == .navigation,
-              !locationService.isBackgrounded, !isPlanningRoute,
+              !isRerouting, !locationService.isBackgrounded, !isPlanningRoute,
               let route = selectedRoute, route.isPreferredAppleRoute, route.source == .appleMapKit,
               let apple = provider as? DrivingETAProvider, let destination = selectedPlace,
               let origin = locationService.freshCoordinate, etaTask == nil, Date() >= nextETARequest,
@@ -1655,7 +1685,7 @@ extension MapSession {
                   self.selectedPlace?.id == destination.id, estimate.matches(meters) else { return }
             if self.panel == .directions {
                 self.routes[self.selectedRouteIndex].durationSeconds = estimate.duration
-            } else if self.panel == .navigation,
+            } else if self.panel == .navigation, !self.isRerouting,
                       let current = self.locationService.coordinate {
                 self.trafficEstimate = DrivingETA(distance: meters, duration: estimate.duration)
                 self.lastMatchedPoint = nil
@@ -1663,5 +1693,98 @@ extension MapSession {
                 self.updateNavigationLiveActivity()
             }
         }
+    }
+
+    private func checkForDeviation() {
+        guard transportMode == .driving, let fix = locationService.location,
+              let progress = navigationProgress else { return }
+        if !progress.isOffRoute || progress.hasArrived {
+            rerouteUnavailable = false
+            if isRerouting { cancelNavigationRequest() }
+        }
+        guard !isRerouting else { return }
+        guard deviation.shouldReplan(fix: fix, progress: progress) else { return }
+        requestNavigationRoutes(from: fix.coordinate, rerouting: true)
+    }
+
+    private func cancelNavigationRequest() {
+        _ = navigationGeneration.bump()
+        navigationRequest?.cancel()
+        navigationRequest = nil
+        isRerouting = false
+    }
+
+    /// Unlike planRoutes(), this keeps the trip, camera preferences, location
+    /// stream and ActivityKit session alive until a usable replacement is ready.
+    private func requestNavigationRoutes(from origin: CLLocationCoordinate2D, rerouting: Bool) {
+        guard panel == .navigation, let destination = selectedPlace, transportMode == .driving else { return }
+        cancelNavigationRequest()
+        let token = navigationGeneration.value
+        let fallback = selectedRoute?.source == .amap && provider.source == .appleMapKit
+        let planner = fallback ? amapTransitProvider : provider
+        isRerouting = rerouting
+        nextAlternativesRequest = Date().addingTimeInterval(60)
+        if rerouting {
+            rerouteUnavailable = false
+            cancelETA()
+            updateNavigationLiveActivity()
+        }
+        navigationRequest = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result: Result<[PlannedRoute], Error>
+            do {
+                let routes = try await planner.routes(from: origin, to: destination, mode: .driving)
+                let valid = routes.filter {
+                    !$0.isETAOnly && $0.mode == .driving && NavigationEngine.routeGeometry($0).count >= 2
+                }
+                guard !valid.isEmpty else { throw MapDataError.noResults }
+                result = .success(valid)
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled, self.navigationGeneration.isCurrent(token),
+                  self.panel == .navigation, self.transportMode == .driving,
+                  self.selectedPlace?.id == destination.id else { return }
+            self.navigationRequest = nil
+            self.isRerouting = false
+            switch result {
+            case .success(var planned):
+                if fallback {
+                    for index in planned.indices { planned[index].sourceLabel = "路线由高德提供" }
+                }
+                if rerouting {
+                    self.routeRefreshAnchor = origin
+                    self.activateNavigationRoute(0, in: planned)
+                }
+            case .failure(let error):
+                if MapDataError.shouldPauseLookups(error) {
+                    self.nextAlternativesRequest = Date().addingTimeInterval(300)
+                    self.deviation.pause(until: self.nextAlternativesRequest)
+                }
+                if rerouting {
+                    self.rerouteUnavailable = true
+                    self.updateNavigationLiveActivity(force: true)
+                }
+            }
+        }
+    }
+
+    private func activateNavigationRoute(_ index: Int, in planned: [PlannedRoute]) {
+        guard planned.indices.contains(index), let current = locationService.coordinate else { return }
+        cancelNavigationRequest()
+        cancelETA()
+        deviation.resetSamples()
+        rerouteUnavailable = false
+        autoZoom = NavigationAutoZoom()
+        routes = planned
+        selectedRouteIndex = index
+        navigationEngine = NavigationEngine(route: planned[index])
+        navigationStepIndex = 0
+        navigationProgress = nil
+        lastMatchedPoint = nil
+        updateNavigationProgress(coordinate: current)
+        applyNavigationCamera(refreshZoom: true)
+        updateNavigationLiveActivity(force: true)
+        refreshDrivingETA()
     }
 }

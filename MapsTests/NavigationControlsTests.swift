@@ -677,6 +677,94 @@ final class NavigationControlsTests: XCTestCase {
                             ], mode: .driving, source: source, usesGCJGeometry: gcj)
     }
 
+    func testDeviationReplansInPlaceWithBothProvidersAndPreservesCamera() async throws {
+        for source in [MapDataSource.appleMapKit, .amap] {
+            let provider = MockMapProvider()
+            provider.source = source
+            let original = road("original", from: hangzhou, source: source, gcj: source == .appleMapKit)
+            provider.routeHandler = { _ in [original] }
+            let session = makeSession(provider: provider)
+            session.startDirections(to: .fromCoordinate(destination))
+            try await waitFor { !session.isPlanningRoute }
+            session.startNavigation()
+            session.setNavigationPerspective(.twoD)
+            session.setNavigationMapOrientation(.northUp)
+            let detour = MapSession.coordinate(hangzhou, movedMeters: 75, bearingDegrees: 90)
+            let latest = MapSession.coordinate(detour, movedMeters: 30, bearingDegrees: 0)
+            let replacement = road("replacement", from: latest, source: source, gcj: source == .appleMapKit, seconds: 310)
+            provider.routeHandler = { _ in [replacement] }
+            session.locationService.accept(zoomFix(detour, speed: 12, after: 1))
+            XCTAssertTrue(session.navigationProgress?.isOffRoute == true)
+            session.locationService.accept(zoomFix(hangzhou, speed: 12, after: 2))
+            for i in 0...2 {
+                let point = MapSession.coordinate(detour, movedMeters: Double(i * 15), bearingDegrees: 0)
+                session.locationService.accept(zoomFix(point, speed: 15, after: Double(i + 3)))
+                if i < 2 { XCTAssertFalse(session.isRerouting) }
+            }
+            XCTAssertTrue(session.isRerouting)
+            try await waitFor { !session.isRerouting }
+            XCTAssertEqual(provider.routeModes, [.driving, .driving])
+            XCTAssertEqual(provider.routeOrigins.last, GeoPoint(latest))
+            XCTAssertEqual(session.panel, .navigation)
+            XCTAssertEqual(session.followMode, .follow)
+            XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+            XCTAssertEqual(session.currentNavigationStep?.instruction, "replacement")
+            XCTAssertEqual(session.navigationProgress?.isOffRoute, false)
+            XCTAssertEqual(session.tripStart, original.coordinates.first)
+            XCTAssertEqual(session.navigationProgress?.remainingDurationSeconds ?? 0, 310, accuracy: 1)
+            XCTAssertTrue(NavigationLiveActivityManager.shared.isRunning)
+            session.endNavigation()
+        }
+    }
+
+    func testLateRerouteCannotReplaceRejoinedOrEndedTrip() async throws {
+        for ends in [false, true] {
+            let provider = MockMapProvider()
+            let session = makeSession(provider: provider)
+            session.startDirections(to: .fromCoordinate(destination))
+            try await waitFor { !session.isPlanningRoute }
+            session.startNavigation()
+            let old = session.selectedRoute
+            provider.holdRoute = true
+            for i in 1...3 {
+                let point = MapSession.coordinate(hangzhou, movedMeters: 75 + Double(i * 12), bearingDegrees: 90)
+                session.locationService.accept(zoomFix(point, speed: 12, after: Double(i)))
+            }
+            try await waitFor { provider.pendingRoute != nil }
+            if ends { session.endNavigation() }
+            else { session.locationService.accept(zoomFix(hangzhou, speed: 12, after: 4)) }
+            provider.pendingRoute?.resume(returning: [road("late", from: hangzhou)])
+            try await waitFor { provider.heldRouteReturned }
+            XCTAssertFalse(session.isRerouting)
+            XCTAssertEqual(session.selectedRoute, old)
+            XCTAssertEqual(session.panel, ends ? .directions : .navigation)
+            if !ends { session.endNavigation() }
+        }
+    }
+
+    func testFailedRerouteKeepsGuidanceAndDoesNotLoop() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        let initial = session.selectedRoute
+        provider.routeError = URLError(.notConnectedToInternet)
+        for i in 1...9 {
+            let point = MapSession.coordinate(hangzhou, movedMeters: 75 + Double(i * 12), bearingDegrees: 90)
+            session.locationService.accept(zoomFix(point, speed: 12, after: Double(i)))
+            if i == 3 { try await waitFor { !session.isRerouting } }
+        }
+        XCTAssertEqual(provider.routeModes.count, 2)
+        XCTAssertEqual(session.selectedRoute, initial)
+        XCTAssertEqual(session.panel, .navigation)
+        XCTAssertTrue(session.rerouteUnavailable)
+        XCTAssertNotNil(session.rerouteStatus)
+        session.locationService.accept(zoomFix(hangzhou, speed: 10, after: 10))
+        XCTAssertNil(session.rerouteStatus)
+    }
+
     func testDrivingETAUpdatesOnlyPreferredMatchingRoute() async throws {
         let provider = MockMapProvider()
         var preferred = road("preferred", from: hangzhou)

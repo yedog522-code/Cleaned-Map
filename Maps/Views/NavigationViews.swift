@@ -11,7 +11,9 @@ struct NavigationBanner: View {
                     .font(.title)
                     .frame(width: 36)
                 VStack(alignment: .leading, spacing: 3) {
-                    if !arrived {
+                    if let status = session.rerouteStatus {
+                        Text(status).font(.title2.bold())
+                    } else if !arrived {
                         Text(MapsFormatters.distance(bannerDistanceMeters))
                             .font(.largeTitle.weight(.bold))
                             .monospacedDigit()
@@ -29,7 +31,7 @@ struct NavigationBanner: View {
                 .accessibilityElement(children: .combine)
             }
 
-            if session.selectedRoute != nil {
+            if session.selectedRoute != nil, session.rerouteStatus == nil {
                 HStack {
                     Text(MapsFormatters.duration(remainingDurationSeconds))
                     Text("·")
@@ -55,11 +57,13 @@ struct NavigationBanner: View {
     }
 
     private var bannerSymbol: String {
+        if session.rerouteStatus != nil { return "arrow.triangle.turn.up.right.diamond" }
         if arrived { return "flag.checkered" }
         return session.currentNavigationStep?.symbolName ?? "arrow.up"
     }
 
     private var bannerInstruction: String {
+        if session.rerouteStatus != nil { return "已偏离原路线，请留意道路标志" }
         if arrived { return "到达目的地" }
         return session.currentNavigationStep?.instruction ?? "沿路线继续前行"
     }
