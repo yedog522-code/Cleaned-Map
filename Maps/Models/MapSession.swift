@@ -155,9 +155,17 @@ final class MapSession {
         return routes[selectedRouteIndex]
     }
 
+    // The matcher looks ahead by up to 28 m. Each step's point is its
+    // endpoint, so keep the instruction paired with that endpoint until crossed.
+    var navigationInstructionIndex: Int {
+        guard navigationProgress?.distanceToAnnouncedTurnMeters != nil else { return navigationStepIndex }
+        return max(0, navigationStepIndex - 1)
+    }
+
     var currentNavigationStep: RouteStep? {
-        guard let route = selectedRoute, route.steps.indices.contains(navigationStepIndex) else { return nil }
-        return route.steps[navigationStepIndex]
+        let index = navigationInstructionIndex
+        guard let route = selectedRoute, route.steps.indices.contains(index) else { return nil }
+        return route.steps[index]
     }
 
     var navigationHeading: CLLocationDirection? {
@@ -1510,7 +1518,7 @@ final class MapSession {
         return NavigationLiveActivityFormatting.contentState(
             instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
             symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
-            distanceToManeuverMeters: navigationProgress?.distanceToManeuverMeters
+            distanceToManeuverMeters: navigationProgress?.nextTurnMeters
                 ?? currentNavigationStep?.distanceMeters
                 ?? 0,
             remainingTimeSeconds: navigationProgress?.remainingDurationSeconds

@@ -8,8 +8,10 @@ struct NavigationProgress: Equatable {
     var remainingDurationSeconds: Double
     var hasArrived: Bool
     var isOffRoute: Bool = false
-    /// The banner can advance before the user physically passes the junction.
+    /// The matcher can advance before the user physically passes the junction.
     var distanceToAnnouncedTurnMeters: Double? = nil
+
+    var nextTurnMeters: Double { distanceToAnnouncedTurnMeters ?? distanceToManeuverMeters }
 }
 
 /// Matches a live location fix to a planned route and produces turn-by-turn progress.

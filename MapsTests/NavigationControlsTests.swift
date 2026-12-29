@@ -2,6 +2,9 @@ import CoreLocation
 import MapKit
 import SwiftUI
 import XCTest
+#if os(iOS)
+import UIKit
+#endif
 @testable import Maps
 
 @MainActor
@@ -539,6 +542,58 @@ final class NavigationControlsTests: XCTestCase {
         session.userDidPanMap()
         session.returnToCurrentLocation()
         try assertNorthUpPuckIsNearVisibleCenter(session)
+    }
+
+    #if os(iOS)
+    func testBannerExpandsForLongBilingualDirectionsInBothStyles() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        let index = session.navigationStepIndex
+        func measure(_ instruction: String, style: UIStyle, width: CGFloat) -> CGSize {
+            session.routes[session.selectedRouteIndex].steps[index].instruction = instruction
+            let banner = NavigationBanner(session: session)
+                .environment(\.mapsUIStyle, style)
+                .environment(\.dynamicTypeSize, .large)
+            let host = UIHostingController(rootView: banner)
+            return host.sizeThatFits(in: CGSize(width: width, height: 800))
+        }
+        for style in UIStyle.allCases {
+            for width: CGFloat in [320, 390] {
+                let short = measure("右转进入中河路", style: style, width: width)
+                let long = measure("从右侧出口驶入杭州绕城高速公路，沿 Hangzhou Ring Expressway / Xiaoshan International Airport 方向继续行驶",
+                                   style: style, width: width)
+                XCTAssertLessThanOrEqual(long.width, width + 1)
+                XCTAssertGreaterThan(long.height, short.height + 25)
+                XCTAssertLessThan(long.height, 340)
+            }
+        }
+    }
+    #endif
+
+    func testAnnouncedDistanceStillBelongsToTurnBeforeArrivalStep() async throws {
+        let provider = MockMapProvider()
+        let intersection = MapSession.coordinate(hangzhou, movedMeters: 400, bearingDegrees: 0)
+        var route = road("right", from: hangzhou, via: intersection)
+        route.steps = [
+            RouteStep(id: "right", instruction: "右转进入解放路", distanceMeters: 400,
+                      point: GeoPoint(intersection), symbolName: "arrow.turn.up.right"),
+            RouteStep(id: "end", instruction: "到达目的地", distanceMeters: 490,
+                      point: GeoPoint(destination), symbolName: "flag.checkered")
+        ]
+        provider.routeHandler = { _ in [route] }
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        let before = MapSession.coordinate(intersection, movedMeters: 18, bearingDegrees: 180)
+        session.locationService.accept(zoomFix(before, speed: 10, after: 1))
+        XCTAssertEqual(session.navigationProgress?.nextTurnMeters ?? 0, 18, accuracy: 1)
+        XCTAssertEqual(session.currentNavigationStep?.id, "right")
+        XCTAssertFalse(try XCTUnwrap(session.navigationProgress).hasArrived)
+        session.locationService.accept(zoomFix(intersection, speed: 10, after: 2))
+        XCTAssertEqual(session.currentNavigationStep?.id, "end")
+        XCTAssertGreaterThan(session.navigationProgress?.nextTurnMeters ?? 0, 400)
     }
 
     func testMotionHeadingDrivesCameraOnlyAfterStableTravelAndReleasesAtStop() async throws {

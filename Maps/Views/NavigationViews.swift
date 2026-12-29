@@ -10,15 +10,23 @@ struct NavigationBanner: View {
                 Image(systemName: bannerSymbol)
                     .font(.title)
                     .frame(width: 36)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !arrived {
+                        Text(MapsFormatters.distance(bannerDistanceMeters))
+                            .font(.largeTitle.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .contentTransition(.numericText())
+                    }
                     Text(bannerInstruction)
-                        .font(.headline)
-                        .lineLimit(2)
-                    Text(MapsFormatters.distance(bannerDistanceMeters))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(arrived ? .title2.bold() : .headline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
+                .accessibilityElement(children: .combine)
             }
 
             if session.selectedRoute != nil {
@@ -59,7 +67,7 @@ struct NavigationBanner: View {
     private var bannerDistanceMeters: Double {
         if arrived { return 0 }
         if let progress = session.navigationProgress {
-            return progress.distanceToManeuverMeters
+            return progress.nextTurnMeters
         }
         return session.currentNavigationStep?.distanceMeters ?? 0
     }
@@ -234,11 +242,11 @@ struct NavigationRouteDetailsView: View {
                     ForEach(Array(route.steps.enumerated()), id: \.element.id) { index, step in
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: step.symbolName)
-                                .foregroundStyle(index == session.navigationStepIndex ? MapsTheme.blue : .secondary)
+                                .foregroundStyle(index == session.navigationInstructionIndex ? MapsTheme.blue : .secondary)
                                 .frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(step.instruction)
-                                    .font(.subheadline.weight(index == session.navigationStepIndex ? .semibold : .regular))
+                                    .font(.subheadline.weight(index == session.navigationInstructionIndex ? .semibold : .regular))
                                 Text(MapsFormatters.distance(stepDistance(index: index, step: step)))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -332,8 +340,8 @@ struct NavigationRouteDetailsView: View {
     }
 
     private func stepDistance(index: Int, step: RouteStep) -> Double {
-        if index == session.navigationStepIndex, let progress = session.navigationProgress {
-            return progress.hasArrived ? 0 : progress.distanceToManeuverMeters
+        if index == session.navigationInstructionIndex, let progress = session.navigationProgress {
+            return progress.hasArrived ? 0 : progress.nextTurnMeters
         }
         return step.distanceMeters
     }
