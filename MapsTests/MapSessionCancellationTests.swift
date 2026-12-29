@@ -4,8 +4,18 @@ import XCTest
 @testable import Maps
 
 @MainActor
-final class MockMapProvider: MapDataProvider {
-    let source: MapDataSource = .appleMapKit
+final class MockMapProvider: MapDataProvider, DrivingETAProvider {
+    var source: MapDataSource = .appleMapKit
+    private(set) var routeOrigins: [GeoPoint] = []
+    var eta: DrivingETA?
+    private(set) var etaRequests = 0
+
+    func drivingETA(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> DrivingETA {
+        etaRequests += 1
+        guard let eta else { throw MapDataError.noResults }
+        return eta
+    }
+
     var autocompleteDelay: UInt64 = 0
     var searchDelay: UInt64 = 0
     var routeDelay: UInt64 = 0
@@ -90,6 +100,7 @@ final class MockMapProvider: MapDataProvider {
 
     func routes(from origin: CLLocationCoordinate2D, to destination: Place, mode: TransportMode) async throws -> [PlannedRoute] {
         routeModes.append(mode)
+        routeOrigins.append(GeoPoint(origin))
         if holdRoute {
             defer { heldRouteReturned = true }
             return try await withCheckedThrowingContinuation { pendingRoute = $0 }

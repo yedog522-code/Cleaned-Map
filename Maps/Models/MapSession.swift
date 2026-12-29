@@ -63,6 +63,9 @@ final class MapSession {
     @ObservationIgnored private var lastMatchedPoint: GeoPoint?
     private(set) var motionHeading: CLLocationDirection?
     @ObservationIgnored private var drivingHeading = DrivingHeading()
+    @ObservationIgnored private var etaTask: Task<Void, Never>?
+    @ObservationIgnored private var nextETARequest = Date.distantPast
+    @ObservationIgnored private var trafficEstimate: DrivingETA?
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -163,20 +166,25 @@ final class MapSession {
         )
     }
 
+    var showsRoadTraffic: Bool {
+        visualStyle != .transit || (transportMode == .driving && (panel == .directions || panel == .navigation))
+    }
+
     var mapStyle: MapStyle {
         let elevation: MapStyle.Elevation = is3D ? .realistic : .flat
         switch visualStyle {
         case .standard:
-            return .standard(elevation: elevation, pointsOfInterest: .all, showsTraffic: false)
+            return .standard(elevation: elevation, pointsOfInterest: .all, showsTraffic: showsRoadTraffic)
         case .driving:
             return .standard(elevation: elevation, emphasis: .muted, pointsOfInterest: .all, showsTraffic: true)
         case .transit:
             return .standard(
                 elevation: elevation,
-                pointsOfInterest: .including([.publicTransport, .parking, .airport, .hospital])
+                pointsOfInterest: .including([.publicTransport, .parking, .airport, .hospital]),
+                showsTraffic: showsRoadTraffic
             )
         case .satellite:
-            return is3D ? .hybrid(elevation: .realistic, pointsOfInterest: .all, showsTraffic: visualStyle == .driving) : .imagery(elevation: .flat)
+            return .hybrid(elevation: elevation, pointsOfInterest: .all, showsTraffic: showsRoadTraffic)
         }
     }
 
@@ -229,6 +237,7 @@ final class MapSession {
     }
 
     private func refreshProvider() {
+        cancelETA()
         cancelSearchWork()
         cancelRouteWork(clearResults: panel == .directions)
         if !usesInjectedProvider {
@@ -304,6 +313,7 @@ final class MapSession {
                 motionHeading = drivingHeading.update(fix, compass: locationService.headingDegrees)
             }
             updateNavigationProgress(coordinate: coordinate)
+            refreshDrivingETA()
             updateNavigationLiveActivity()
             if followMode != .none {
                 applyNavigationCamera(refreshZoom: true)
@@ -1037,6 +1047,7 @@ final class MapSession {
             followMode = .none
             fit(route: selectedRoute ?? routes.first)
         }
+        refreshDrivingETA()
     }
 
     private func fallbackToAMapIfNeeded(
@@ -1094,8 +1105,10 @@ final class MapSession {
 
     func selectRoute(_ index: Int) {
         guard panel == .directions, routes.indices.contains(index) else { return }
+        cancelETA()
         selectedRouteIndex = index
         fit(route: routes[index])
+        refreshDrivingETA()
     }
 
     func startNavigation() {
@@ -1121,6 +1134,7 @@ final class MapSession {
         }
         applyNavigationCamera(refreshZoom: true, initial: true)
         startNavigationLiveActivity()
+        refreshDrivingETA()
     }
 
     func endNavigation() {
@@ -1133,6 +1147,7 @@ final class MapSession {
 
     private func stopNavigation() {
         guard panel == .navigation else { return }
+        cancelETA()
         drivingHeading = DrivingHeading()
         motionHeading = nil
         followMode = .none
@@ -1213,6 +1228,7 @@ final class MapSession {
     }
 
     private func cancelRouteWork(clearResults: Bool) {
+        cancelETA()
         routeTask?.cancel()
         routeTask = nil
         routeAwaitingFix = false
@@ -1456,10 +1472,14 @@ final class MapSession {
         let point = GeoPoint(coordinate)
         guard point != lastMatchedPoint else { return }
         lastMatchedPoint = point
-        let progress = navigationEngine.progress(
+        var progress = navigationEngine.progress(
             from: coordinate,
             previousStepIndex: navigationStepIndex
         )
+        if let trafficEstimate, !progress.hasArrived, !progress.isOffRoute {
+            progress.remainingDurationSeconds = trafficEstimate.duration
+                * min(1, progress.remainingDistanceMeters / trafficEstimate.distance)
+        }
         if navigationProgress != progress {
             navigationProgress = progress
         }
@@ -1501,5 +1521,46 @@ final class MapSession {
                 ?? 0,
             hasArrived: arrived
         )
+    }
+}
+
+// MARK: - Live guidance requests
+
+extension MapSession {
+    private func cancelETA() {
+        etaTask?.cancel()
+        etaTask = nil
+        trafficEstimate = nil
+        nextETARequest = .distantPast
+    }
+
+    /// The ETA endpoint can't be pinned to a user-selected alternative.
+    /// Only calibrate the preferred Apple route, and only when distance agrees.
+    private func refreshDrivingETA() {
+        guard transportMode == .driving, panel == .directions || panel == .navigation,
+              !locationService.isBackgrounded, !isPlanningRoute,
+              let route = selectedRoute, route.isPreferredAppleRoute, route.source == .appleMapKit,
+              let apple = provider as? DrivingETAProvider, let destination = selectedPlace,
+              let origin = locationService.freshCoordinate, etaTask == nil, Date() >= nextETARequest,
+              navigationProgress?.hasArrived != true, navigationProgress?.isOffRoute != true else { return }
+        let meters = navigationProgress?.remainingDistanceMeters ?? route.distanceMeters
+        guard meters > 0 else { return }
+        nextETARequest = Date().addingTimeInterval(120)
+        etaTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.etaTask = nil } }
+            guard !Task.isCancelled,
+                  let estimate = try? await apple.drivingETA(from: origin, to: destination),
+                  !Task.isCancelled, let self, self.selectedRoute?.id == route.id,
+                  self.selectedPlace?.id == destination.id, estimate.matches(meters) else { return }
+            if self.panel == .directions {
+                self.routes[self.selectedRouteIndex].durationSeconds = estimate.duration
+            } else if self.panel == .navigation,
+                      let current = self.locationService.coordinate {
+                self.trafficEstimate = DrivingETA(distance: meters, duration: estimate.duration)
+                self.lastMatchedPoint = nil
+                self.updateNavigationProgress(coordinate: current)
+                self.updateNavigationLiveActivity()
+            }
+        }
     }
 }

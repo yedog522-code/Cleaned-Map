@@ -177,6 +177,30 @@ private struct NavigationArrowGroundPerspective: GeometryEffect {
     }
 }
 
+/// Preserve the blue edges. Missing/unknown traffic stays blue.
+private struct TrafficOverlays: MapContent {
+    let sections: [TrafficSection]
+
+    var body: some MapContent {
+        ForEach(sections) { section in
+            MapPolyline(coordinates: section.coordinates.map(\.coordinate))
+                .stroke(section.status.color, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                .mapOverlayLevel(level: RouteOverlayStyle.selectedOverlayLevel)
+        }
+    }
+}
+
+private extension TrafficSection.Status {
+    var color: Color {
+        switch self {
+        case .clear: .green
+        case .slow: .orange
+        case .congested: .red
+        case .severe: Color(red: 0.64, green: 0.02, blue: 0.17)
+        }
+    }
+}
+
 /// Isolated from live navigation progress so GPS ticks do not rebuild the route stroke.
 /// Coordinates are copied once per route identity so MapKit keeps a stable overlay.
 private struct RouteOverlays: MapContent, Equatable {
@@ -222,6 +246,9 @@ private struct RouteOverlays: MapContent, Equatable {
                             ? RouteOverlayStyle.selectedOverlayLevel
                             : .aboveRoads
                     )
+            }
+            if index == selectedRouteIndex {
+                TrafficOverlays(sections: route.trafficSections)
             }
         }
     }

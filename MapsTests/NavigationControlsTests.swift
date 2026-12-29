@@ -568,6 +568,47 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.cameraPosition.camera?.heading, 73)
     }
 
+    private func road(_ id: String, from start: CLLocationCoordinate2D, via bend: CLLocationCoordinate2D? = nil,
+                      source: MapDataSource = .appleMapKit, gcj: Bool = false,
+                      seconds: Double = 240) -> PlannedRoute {
+        let line = [start, bend, destination].compactMap { $0 }.map {
+            GeoPoint(gcj ? CoordinateTransform.wgs84ToGcj02($0) : $0)
+        }
+        let length = zip(line, line.dropFirst()).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
+        return PlannedRoute(id: id, name: id, distanceMeters: length, durationSeconds: seconds,
+                            coordinates: line, steps: [
+                                RouteStep(id: id, instruction: id, distanceMeters: length, point: line.last, symbolName: "arrow.up")
+                            ], mode: .driving, source: source, usesGCJGeometry: gcj)
+    }
+
+    func testDrivingETAUpdatesOnlyPreferredMatchingRoute() async throws {
+        let provider = MockMapProvider()
+        var preferred = road("preferred", from: hangzhou)
+        preferred.isPreferredAppleRoute = true
+        let alternate = road("alternative", from: hangzhou, seconds: 410)
+        provider.routeHandler = { _ in [preferred, alternate] }
+        provider.eta = DrivingETA(distance: preferred.distanceMeters + 1, duration: 350)
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { session.selectedRoute?.durationSeconds == 350 }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        XCTAssertEqual(session.navigationProgress?.remainingDurationSeconds ?? 0, 350, accuracy: 1)
+        session.endNavigation()
+        session.selectRoute(1)
+        session.startNavigation()
+        XCTAssertEqual(session.navigationProgress?.remainingDurationSeconds ?? 0, 410, accuracy: 1)
+        XCTAssertEqual(provider.etaRequests, 1)
+        XCTAssertFalse(DrivingETA(distance: 700, duration: 80).matches(900))
+        XCTAssertFalse(DrivingETA(distance: 900, duration: .nan).matches(900))
+        session.visualStyle = .transit
+        XCTAssertTrue(session.showsRoadTraffic)
+        session.visualStyle = .standard
+        XCTAssertTrue(session.showsRoadTraffic)
+        session.visualStyle = .satellite
+        XCTAssertTrue(session.showsRoadTraffic)
+    }
+
     private func assertHeadingUpPuckIsBelowVisibleCenter(_ session: MapSession) throws {
         let camera = try XCTUnwrap(session.cameraPosition.camera)
         let user = try XCTUnwrap(session.locationService.coordinate)

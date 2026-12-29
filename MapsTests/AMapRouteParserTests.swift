@@ -3,6 +3,33 @@ import XCTest
 @testable import Maps
 
 final class AMapRouteParserTests: XCTestCase {
+    func testTMCTrafficSectionsAlignWithDrivingLineAndSkipUnknownOrBrokenGeometry() throws {
+        let path: [String: Any] = ["steps": [[
+            "polyline": "120.15,30.27;120.16,30.28;120.17,30.29",
+            "tmcs": [
+                ["tmc_status": "畅通", "tmc_polyline": "120.15,30.27,120.16,30.28"],
+                ["tmc_status": "拥堵", "tmc_polyline": "120.16,30.28;120.17,30.29"],
+                ["tmc_status": "未知", "tmc_polyline": "120.16,30.28;120.17,30.29"],
+                ["tmc_status": "缓行", "tmc_polyline": "bad"]
+            ]
+        ]]]
+        let route = try XCTUnwrap(AMapRouteParser.pathRoute(path, index: 0, mode: .driving, fallbackName: "A"))
+        XCTAssertEqual(route.source, .amap)
+        XCTAssertEqual(route.usesGCJGeometry, false)
+        XCTAssertEqual(route.trafficSections.map(\.status), [.clear, .congested])
+        XCTAssertEqual(route.trafficSections.first?.coordinates.first, route.coordinates.first)
+        XCTAssertEqual(route.trafficSections.last?.coordinates.last, route.coordinates.last)
+        let engine = NavigationEngine(route: route)
+        let start = route.coordinates[1], end = route.coordinates[2]
+        let midway = GeoPoint(latitude: (start.latitude + end.latitude) / 2,
+                              longitude: (start.longitude + end.longitude) / 2)
+        let remaining = engine.remainingTraffic(on: [midway, end])
+        XCTAssertEqual(remaining.map(\.status), [.congested])
+        XCTAssertEqual(remaining.first?.coordinates, [midway, end])
+        let walk = try XCTUnwrap(AMapRouteParser.pathRoute(path, index: 0, mode: .walking, fallbackName: "B"))
+        XCTAssertTrue(walk.trafficSections.isEmpty)
+    }
+
     func testDrivingParserReadsStepsAndConvertsCoordinates() {
         let json: [String: Any] = [
             "route": [

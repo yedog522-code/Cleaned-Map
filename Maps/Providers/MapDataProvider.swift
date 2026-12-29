@@ -2,6 +2,24 @@ import CoreLocation
 import Foundation
 import MapKit
 
+struct DrivingETA {
+    let distance: CLLocationDistance
+    let duration: TimeInterval
+
+    // calculateETA returns the preferred trip, without a route ID or geometry.
+    func matches(_ meters: CLLocationDistance) -> Bool {
+        meters > 0 && distance.isFinite && distance > 0 && duration.isFinite && duration > 0
+            && abs(distance - meters) <= max(40, min(400, meters * 0.05))
+    }
+}
+
+@MainActor
+protocol DrivingETAProvider: AnyObject {
+    func drivingETA(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> DrivingETA
+}
+
+extension AppleMapKitProvider: DrivingETAProvider {}
+
 @MainActor
 protocol MapDataProvider: AnyObject {
     var source: MapDataSource { get }

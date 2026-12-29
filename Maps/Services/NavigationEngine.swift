@@ -104,6 +104,12 @@ struct NavigationEngine {
     }
 
     private func alignedSnap(_ user: CLLocationCoordinate2D) -> (CLLocationCoordinate2D, RouteSnap) {
+        // Do not re-interpret a genuine detour as a datum switch when a
+        // parallel road happens to sit one China coordinate offset away.
+        if let gcj = route.usesGCJGeometry {
+            let fix = gcj ? CoordinateTransform.wgs84ToGcj02(user) : user
+            return (fix, Self.snap(fix, onto: geometry, segmentLengths: segmentLengths, blocks: blocks))
+        }
         let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
         // A datum switch is forbidden near the raw route. Reuse the projection in that common case.
         guard raw.distanceOff > Self.datumSwitchRawOffRouteMeters,
@@ -116,6 +122,22 @@ struct NavigationEngine {
         guard best.1.distanceOff < Self.datumSwitchAlignedOnRouteMeters,
               best.1.distanceOff + 100 < raw.distanceOff else { return (user, raw) }
         return best
+    }
+
+    /// TMC coordinates share the route's datum. Only color sections we can
+    /// locate on the remaining line so an overview never redraws the past trip.
+    func remainingTraffic(on remaining: [GeoPoint]) -> [TrafficSection] {
+        guard !route.trafficSections.isEmpty, remaining.count > 1 else { return [] }
+        let vertices = Set(remaining.dropFirst())
+        return route.trafficSections.compactMap { section in
+            guard let start = section.coordinates.firstIndex(where: vertices.contains) else { return nil }
+            var points = Array(section.coordinates[start...])
+            if points.first == remaining[1], start > 0 {
+                points.insert(remaining[0], at: 0)
+            }
+            guard points.count >= 2 else { return nil }
+            return TrafficSection(id: section.id, status: section.status, coordinates: points)
+        }
     }
 
     static func routeGeometry(_ route: PlannedRoute) -> [GeoPoint] {

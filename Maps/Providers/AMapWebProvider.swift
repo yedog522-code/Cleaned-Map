@@ -214,7 +214,7 @@ final class AMapWebProvider: MapDataProvider {
             URLQueryItem(name: "origin", value: AMapJSON.lonLatString(originGcj)),
             URLQueryItem(name: "destination", value: AMapJSON.lonLatString(destGcj)),
             URLQueryItem(name: "strategy", value: "32"),
-            URLQueryItem(name: "show_fields", value: "cost,polyline,navi")
+            URLQueryItem(name: "show_fields", value: "cost,polyline,navi,tmcs")
         ]
         if let poiId = destination.poiId {
             query.append(URLQueryItem(name: "destination_id", value: poiId))
