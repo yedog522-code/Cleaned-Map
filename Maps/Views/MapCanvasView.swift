@@ -111,9 +111,9 @@ private struct NavigationHeadingArrowView: View {
 
     var body: some View {
         // Subscribe here so heading and pitch changes only invalidate the arrow.
-        let heading = NavigationHeadingArrow.preferredHeading(
-            compass: compass ?? session.locationService.headingDegrees,
-            course: course ?? session.locationService.courseDegrees
+        let heading = session.motionHeading ?? NavigationHeadingArrow.preferredHeading(
+            compass: session.locationService.headingDegrees ?? compass,
+            course: session.locationService.courseDegrees ?? course
         )
         let rotation = NavigationHeadingArrow.rotationDegrees(
             userHeading: heading,

@@ -227,3 +227,67 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         onUpdate?()
     }
 }
+
+/// Evaluated only for driving fixes. A cached course, a single jump or a
+/// stationary device cannot displace the compass at the start of a trip.
+struct DrivingHeading {
+    private var samples: [CLLocation] = []
+    private(set) var degrees: CLLocationDirection?
+
+    mutating func update(_ fix: CLLocation, compass: CLLocationDirection?) -> CLLocationDirection? {
+        guard (4...70).contains(fix.speed), fix.speedAccuracy <= 5,
+              (0...20).contains(fix.horizontalAccuracy) else {
+            self = Self()
+            return nil
+        }
+        if let last = samples.last {
+            let elapsed = fix.timestamp.timeIntervalSince(last.timestamp)
+            guard elapsed > 0 else { return degrees }
+            let travel = fix.distance(from: last)
+            if elapsed > 4 || travel > max(fix.speed, last.speed) * elapsed * 1.7 + 15 {
+                self = Self()
+            }
+        }
+        samples.append(fix)
+        samples.removeAll { fix.timestamp.timeIntervalSince($0.timestamp) > 6 }
+        guard samples.count >= 3, let first = samples.first,
+              fix.timestamp.timeIntervalSince(first.timestamp) >= 1.5,
+              fix.distance(from: first) >= max(14, 1.6 * max(fix.horizontalAccuracy, first.horizontalAccuracy)) else {
+            degrees = nil
+            return nil
+        }
+
+        // Prefer a short baseline on bends, extending it at lower speeds.
+        let anchor = samples.dropLast().last {
+            fix.distance(from: $0) >= max(12, fix.horizontalAccuracy, $0.horizontalAccuracy)
+        } ?? first
+        let a = anchor.coordinate, b = fix.coordinate
+        let dx = (b.longitude - a.longitude) * cos(b.latitude * .pi / 180)
+        let displacement = Self.wrap(atan2(dx, b.latitude - a.latitude) * 180 / .pi)
+        let hasCourse = (0..<360).contains(fix.course) && fix.courseAccuracy <= 25
+        let motion = hasCourse && abs(Self.delta(displacement, fix.course)) <= 45
+            ? Self.blend(displacement, fix.course, 0.85) : displacement
+        let target: Double
+        if let compass, abs(Self.delta(motion, compass)) < 18 {
+            target = Self.blend(motion, compass, 0.25)
+        } else {
+            target = motion
+        }
+        let previous = degrees ?? compass ?? target
+        let weight = degrees == nil ? 0.45 : 0.7
+        degrees = Self.blend(previous, target, weight)
+        return degrees
+    }
+
+    private static func wrap(_ degrees: Double) -> Double {
+        (degrees + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    private static func delta(_ start: Double, _ end: Double) -> Double {
+        wrap(end - start + 180) - 180
+    }
+
+    private static func blend(_ start: Double, _ end: Double, _ weight: Double) -> Double {
+        wrap(start + delta(start, end) * weight)
+    }
+}

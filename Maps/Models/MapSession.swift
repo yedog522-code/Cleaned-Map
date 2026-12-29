@@ -61,6 +61,8 @@ final class MapSession {
     private(set) var navigationProgress: NavigationProgress?
     @ObservationIgnored private var navigationEngine: NavigationEngine?
     @ObservationIgnored private var lastMatchedPoint: GeoPoint?
+    private(set) var motionHeading: CLLocationDirection?
+    @ObservationIgnored private var drivingHeading = DrivingHeading()
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -153,6 +155,12 @@ final class MapSession {
     var currentNavigationStep: RouteStep? {
         guard let route = selectedRoute, route.steps.indices.contains(navigationStepIndex) else { return nil }
         return route.steps[navigationStepIndex]
+    }
+
+    var navigationHeading: CLLocationDirection? {
+        motionHeading ?? NavigationHeadingArrow.preferredHeading(
+            compass: locationService.headingDegrees, course: locationService.courseDegrees
+        )
     }
 
     var mapStyle: MapStyle {
@@ -292,6 +300,9 @@ final class MapSession {
         }
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
+            if transportMode == .driving, let fix = locationService.location {
+                motionHeading = drivingHeading.update(fix, compass: locationService.headingDegrees)
+            }
             updateNavigationProgress(coordinate: coordinate)
             updateNavigationLiveActivity()
             if followMode != .none {
@@ -1122,6 +1133,8 @@ final class MapSession {
 
     private func stopNavigation() {
         guard panel == .navigation else { return }
+        drivingHeading = DrivingHeading()
+        motionHeading = nil
         followMode = .none
         navigationMapOrientation = .compass
         navigationPerspective = .threeD
@@ -1267,7 +1280,7 @@ final class MapSession {
         headingCameraTask = nil
     }
 
-    /// Navigation camera. Heading-up follows compass, then GPS course.
+    /// Navigation camera. Heading-up shares the puck’s motion-aware heading.
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
     private func applyNavigationCamera(refreshZoom: Bool = false, initial: Bool = false) {
@@ -1291,10 +1304,7 @@ final class MapSession {
         if navigationMapOrientation == .northUp {
             heading = 0
         } else {
-            heading = NavigationHeadingArrow.preferredHeading(
-                compass: locationService.headingDegrees,
-                course: locationService.courseDegrees
-            ) ?? max(mapCameraHeading, 0)
+            heading = navigationHeading ?? max(mapCameraHeading, 0)
         }
 
         let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)

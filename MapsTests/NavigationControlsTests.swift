@@ -541,6 +541,33 @@ final class NavigationControlsTests: XCTestCase {
         try assertNorthUpPuckIsNearVisibleCenter(session)
     }
 
+    func testMotionHeadingDrivesCameraOnlyAfterStableTravelAndReleasesAtStop() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.twoD)
+        session.locationService.acceptHeading(55)
+        for i in 1...6 {
+            let point = MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 0)
+            session.locationService.accept(zoomFix(point, speed: 10, after: Double(i)))
+            if i < 3 {
+                XCTAssertNil(session.motionHeading)
+                XCTAssertEqual(session.cameraPosition.camera?.heading, 55)
+            }
+            if i == 3 {
+                let entering = try XCTUnwrap(session.motionHeading)
+                XCTAssertGreaterThan(entering, 20)
+                XCTAssertLessThan(entering, 50)
+            }
+        }
+        XCTAssertLessThan(try XCTUnwrap(session.motionHeading), 2)
+        session.locationService.acceptHeading(73)
+        try await Task.sleep(for: .milliseconds(130))
+        XCTAssertEqual(session.cameraPosition.camera?.heading, session.motionHeading)
+        session.locationService.accept(zoomFix(hangzhou, speed: 0, after: 7))
+        XCTAssertNil(session.motionHeading)
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 73)
+    }
+
     private func assertHeadingUpPuckIsBelowVisibleCenter(_ session: MapSession) throws {
         let camera = try XCTUnwrap(session.cameraPosition.camera)
         let user = try XCTUnwrap(session.locationService.coordinate)

@@ -7,6 +7,34 @@ import XCTest
 final class LocationPipelineTests: XCTestCase {
     private let hangzhou = CLLocationCoordinate2D(latitude: 30.3260, longitude: 120.1280)
 
+    func testHeadingUsesDisplacementWithoutCourseAndTakesShortArcAcrossNorth() throws {
+        var filter = DrivingHeading()
+        func sample(_ i: Int, speed: Double = 10, accuracy: Double = 5) -> CLLocation {
+            CLLocation(coordinate: MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 3),
+                       altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
+                       course: -1, speed: speed, timestamp: Date(timeIntervalSince1970: Double(i)))
+        }
+        XCTAssertNil(filter.update(sample(0, speed: 2), compass: 345))
+        XCTAssertNil(filter.update(sample(1), compass: 345))
+        XCTAssertNil(filter.update(sample(2), compass: 345))
+        let angle = try XCTUnwrap(filter.update(sample(3), compass: 345))
+        XCTAssertTrue(angle > 345 || angle < 4)
+        XCTAssertNil(filter.update(sample(4, accuracy: 35), compass: 20))
+        XCTAssertNil(filter.update(sample(5), compass: 20))
+        XCTAssertNil(filter.update(sample(10), compass: 20))
+        XCTAssertNil(filter.update(sample(11), compass: 20))
+    }
+
+    func testReportedSpeedAloneNeverOverridesCompass() {
+        var filter = DrivingHeading()
+        for i in 0...10 {
+            let stationary = CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: 4,
+                                        verticalAccuracy: 5, course: 100, speed: 10,
+                                        timestamp: Date(timeIntervalSince1970: Double(i)))
+            XCTAssertNil(filter.update(stationary, compass: 350))
+        }
+    }
+
     func testJoinedAddressKeepsLatinPartsSeparated() {
         XCTAssertEqual(
             AppleMapKitProvider.joinedAddress(["Zhejiang", "Hangzhou", "冯山人巷"]),
