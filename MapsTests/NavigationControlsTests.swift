@@ -12,6 +12,72 @@ final class NavigationControlsTests: XCTestCase {
     private let hangzhou = CLLocationCoordinate2D(latitude: 30.2741, longitude: 120.1551)
     private let destination = CLLocationCoordinate2D(latitude: 30.2821, longitude: 120.1551)
 
+    func testHomeOpensFlatAndOnlyGuidanceUsesTheDefault3DView() async throws {
+        let session = makeSession(provider: MockMapProvider())
+        XCTAssertFalse(session.is3D)
+        XCTAssertFalse(session.uses3DElevation)
+        session.userDidPanMap()
+        session.applyPitch()
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        XCTAssertFalse(session.uses3DElevation)
+        session.startNavigation()
+        defer { session.endNavigation() }
+        XCTAssertTrue(session.uses3DElevation)
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, NavigationCameraFraming.threeDPitch)
+        session.toggleNavigationOverview()
+        XCTAssertFalse(session.uses3DElevation)
+        session.toggleNavigationOverview()
+        XCTAssertTrue(session.uses3DElevation)
+        session.endNavigation()
+        XCTAssertFalse(session.uses3DElevation)
+    }
+
+    func testSaved2DGuidanceSurvivesRelaunchAndIgnoresManualBrowsingTilt() async throws {
+        let suite = "maps.perspective.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = makeSession(provider: MockMapProvider(), settings: SettingsStore(defaults: defaults, keychainAccount: nil))
+        let original = first.cameraPosition
+        first.setNavigationPerspective(.twoD)
+        XCTAssertEqual(first.cameraPosition, original)
+        first.toggle3D()
+        XCTAssertTrue(first.uses3DElevation)
+
+        let restored = SettingsStore(defaults: defaults, keychainAccount: nil)
+        let session = makeSession(provider: MockMapProvider(), settings: restored)
+        XCTAssertFalse(session.uses3DElevation)
+        session.toggle3D()
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        XCTAssertEqual(session.panel, .navigation)
+        XCTAssertFalse(session.uses3DElevation)
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+        session.setBackgrounded(true)
+        session.setBackgrounded(false)
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+        session.endNavigation()
+        XCTAssertTrue(session.uses3DElevation)
+    }
+
+    func testPerspectiveChosenDuringGuidanceAppliesToTheNextTrip() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.twoD)
+        session.endNavigation()
+        session.startNavigation()
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+        session.setNavigationPerspective(.threeD)
+        session.endNavigation()
+        XCTAssertFalse(session.uses3DElevation)
+        session.startNavigation()
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, NavigationCameraFraming.threeDPitch)
+    }
+
     func testDrivingNavigationStartsHeadingUp() async throws {
         let session = try await navigatingSession(mode: .driving)
         XCTAssertEqual(session.panel, .navigation)
@@ -938,7 +1004,7 @@ final class NavigationControlsTests: XCTestCase {
         return session
     }
 
-    private func makeSession(provider: MockMapProvider) -> MapSession {
+    private func makeSession(provider: MockMapProvider, settings: SettingsStore? = nil) -> MapSession {
         let suite = "maps.nav.\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: suite) else {
             XCTFail("Unable to create isolated defaults")
@@ -950,7 +1016,7 @@ final class NavigationControlsTests: XCTestCase {
         let session = MapSession(
             provider: provider,
             library: LibraryStore(defaults: defaults),
-            settings: SettingsStore(defaults: defaults, keychainAccount: nil),
+            settings: settings ?? SettingsStore(defaults: defaults, keychainAccount: nil),
             locationService: location
         )
         location.accept(

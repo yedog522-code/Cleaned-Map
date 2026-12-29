@@ -25,10 +25,11 @@ final class MapSession {
     )
 
     var visualStyle: MapVisualStyle = .standard
-    var is3D = true
+    // Browsing starts flat in each new window and never overwrites guidance preferences.
+    var is3D = false
     var followMode: FollowMode = .none
     var navigationMapOrientation: NavigationMapOrientation = .compass
-    var navigationPerspective: NavigationMapPerspective = .threeD
+    var navigationPerspective: NavigationMapPerspective { settings.navigationPerspective }
     var showNavigationRouteDetails = false
     var mapCameraHeading: CLLocationDirection = 0
     var mapCameraPitch: Double = 0
@@ -204,8 +205,12 @@ final class MapSession {
         visualStyle != .transit || (transportMode == .driving && (panel == .directions || panel == .navigation))
     }
 
+    var uses3DElevation: Bool {
+        panel == .navigation ? !isNavigationOverview && navigationPerspective.is3D : is3D
+    }
+
     var mapStyle: MapStyle {
-        let elevation: MapStyle.Elevation = is3D ? .realistic : .flat
+        let elevation: MapStyle.Elevation = uses3DElevation ? .realistic : .flat
         switch visualStyle {
         case .standard:
             return .standard(elevation: elevation, pointsOfInterest: .all, showsTraffic: showsRoadTraffic)
@@ -441,7 +446,7 @@ final class MapSession {
     }
 
     func setNavigationPerspective(_ perspective: NavigationMapPerspective) {
-        navigationPerspective = perspective
+        settings.navigationPerspective = perspective
         guard panel == .navigation, !isNavigationOverview else { return }
         zoomDeadline = nil
         if followMode != .none {
@@ -1261,7 +1266,6 @@ final class MapSession {
         navigationStepIndex = 0
         navigationProgress = nil
         navigationMapOrientation = .compass
-        navigationPerspective = .threeD
         showNavigationRouteDetails = false
         followMode = .heading
         navigationCameraDistance = NavigationCameraFraming.defaultDistance
@@ -1302,7 +1306,6 @@ final class MapSession {
         showTrafficOnly = false
         followMode = .none
         navigationMapOrientation = .compass
-        navigationPerspective = .threeD
         showNavigationRouteDetails = false
         navigationStepIndex = 0
         navigationProgress = nil

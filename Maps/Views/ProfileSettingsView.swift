@@ -30,6 +30,22 @@ struct ProfileSettingsView: View {
                 }
 
                 Section {
+                    Picker("导航视角", selection: Binding(
+                        get: { session.navigationPerspective },
+                        set: { session.setNavigationPerspective($0) }
+                    )) {
+                        ForEach(NavigationMapPerspective.allCases) { perspective in
+                            Text(perspective.title).tag(perspective)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("导航视角")
+                } footer: {
+                    Text("打开地图时使用 2D。开始导航时切换到所选视角。")
+                }
+
+                Section {
                     ForEach(MapDataSource.allCases) { source in
                         choiceRow(
                             title: source.title, subtitle: source.subtitle, symbol: source.symbolName,

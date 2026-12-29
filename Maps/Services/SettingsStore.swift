@@ -7,6 +7,7 @@ final class SettingsStore {
     private let sourceKey = "maps.dataSource"
     private let uiStyleKey = "maps.uiStyle"
     private let autoZoomKey = "maps.navigationAutoZoom"
+    private let perspectiveKey = "maps.navigationPerspective"
     private let defaults: UserDefaults
     private let keychainAccount: String?
 
@@ -21,6 +22,10 @@ final class SettingsStore {
 
     var navigationAutoZoom: Bool {
         didSet { defaults.set(navigationAutoZoom, forKey: autoZoomKey) }
+    }
+
+    var navigationPerspective: NavigationMapPerspective {
+        didSet { defaults.set(navigationPerspective.rawValue, forKey: perspectiveKey) }
     }
 
     private(set) var amapWebKey = ""
@@ -75,6 +80,8 @@ final class SettingsStore {
         self.defaults = defaults
         self.keychainAccount = keychainAccount
         navigationAutoZoom = defaults.object(forKey: autoZoomKey) as? Bool ?? true
+        navigationPerspective = defaults.string(forKey: perspectiveKey)
+            .flatMap(NavigationMapPerspective.init(rawValue:)) ?? .threeD
         if let raw = defaults.string(forKey: sourceKey),
            let source = MapDataSource(rawValue: raw) {
             dataSource = source
