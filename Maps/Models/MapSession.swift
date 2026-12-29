@@ -304,7 +304,7 @@ final class MapSession {
     func setDataSource(_ source: MapDataSource) {
         settings.dataSource = source
         refreshProvider()
-        if source == .amap && !settings.hasAMapKey {
+        if source == .amap && !settings.isRestoringAMapKey && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
         } else {
             bannerMessage = "已切换到\(source.title)"
@@ -1037,10 +1037,12 @@ final class MapSession {
         guard routeGeneration.isCurrent(token) else { return }
         routeRefreshAnchor = origin
         isPlanningRoute = true
-        let useAMapTransit = mode == .transit && settings.dataSource == .appleMapKit && settings.hasAMapKey
-        let planner = useAMapTransit ? amapTransitProvider : provider
         routeTask = Task { [weak self] in
-            guard let self, self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+            guard let self else { return }
+            if mode == .transit { await self.settings.waitForAMapKey() }
+            guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+            let useAMapTransit = mode == .transit && self.settings.dataSource == .appleMapKit && self.settings.hasAMapKey
+            let planner = useAMapTransit ? self.amapTransitProvider : self.provider
             do {
                 let planned = try await planner.routes(from: origin, to: destination, mode: mode)
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
@@ -1191,8 +1193,10 @@ final class MapSession {
               !(failure is CancellationError),
               mode != .transit,
               settings.dataSource == .appleMapKit,
-              settings.hasAMapKey,
               CoordinateTransform.isInChina(origin) else { return (false, nil) }
+        await settings.waitForAMapKey()
+        guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id),
+              settings.hasAMapKey else { return (false, nil) }
         do {
             let planned = try await amapTransitProvider.routes(from: origin, to: destination, mode: mode)
             guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return (true, nil) }

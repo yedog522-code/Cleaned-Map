@@ -23,9 +23,33 @@ final class SettingsStore {
         didSet { defaults.set(navigationAutoZoom, forKey: autoZoomKey) }
     }
 
-    private(set) var amapWebKey: String
+    private(set) var amapWebKey = ""
+    private var keyRestore: Task<Void, Never>?
+    var isRestoringAMapKey: Bool { keyRestore != nil }
+
+    // Only AMap requests need the result. MapKit and the initial UI can proceed.
+    @discardableResult
+    func restoreAMapKey(using read: @escaping @Sendable () -> String?) -> Task<Void, Never> {
+        keyRestore?.cancel()
+        let lookup = Task.detached(priority: .userInitiated) { read() }
+        let restore = Task { [weak self] in
+            let value = await lookup.value
+            guard let self, !Task.isCancelled else { return }
+            self.amapWebKey = value ?? ""
+            self.keyRestore = nil
+        }
+        keyRestore = restore
+        return restore
+    }
+
+    func waitForAMapKey() async {
+        await keyRestore?.value
+    }
 
     func setAMapKey(_ key: String) {
+        // A late startup read must never undo a manual save or removal.
+        keyRestore?.cancel()
+        keyRestore = nil
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         if let keychainAccount { KeychainStore.set(trimmed, account: keychainAccount) }
         amapWebKey = trimmed
@@ -40,6 +64,7 @@ final class SettingsStore {
     var hasAMapKey: Bool { !resolvedAMapKey.isEmpty }
 
     var amapKeyStatusText: String {
+        if isRestoringAMapKey { return "正在读取本机钥匙串…" }
         if hasAMapKey {
             return "已配置高德 Web 服务 Key"
         }
@@ -63,7 +88,9 @@ final class SettingsStore {
             uiStyle = .liquidGlass27
             defaults.set(UIStyle.liquidGlass27.rawValue, forKey: uiStyleKey)
         }
-        amapWebKey = keychainAccount.flatMap { KeychainStore.get(account: $0) } ?? ""
+        if let keychainAccount {
+            restoreAMapKey { KeychainStore.get(account: keychainAccount) }
+        }
         // Older versions also wrote a redundant plaintext copy here.
         defaults.removeObject(forKey: "maps.amapWebKey.present")
     }

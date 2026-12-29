@@ -22,7 +22,7 @@ final class AMapWebProvider: MapDataProvider {
 
     func autocomplete(query: String, near coordinate: CLLocationCoordinate2D?) async throws -> [SearchSuggestion] {
         if let pause = inputTipsPause, ContinuousClock.now < pause.until { throw pause.error }
-        let key = try requireKey()
+        let key = try await requireKey()
         var items = [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "keywords", value: query),
@@ -45,7 +45,7 @@ final class AMapWebProvider: MapDataProvider {
                 return try await around(keywords: query, types: nil, near: center, radius: 25_000)
             }
         }
-        let key = try requireKey()
+        let key = try await requireKey()
         let json = try await get(path: "/v5/place/text", query: [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "keywords", value: query),
@@ -121,7 +121,7 @@ final class AMapWebProvider: MapDataProvider {
         guard CLLocationCoordinate2DIsValid(coordinate) else {
             throw MapDataError.locationUnavailable
         }
-        let key = try requireKey()
+        let key = try await requireKey()
         let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
         let json = try await get(path: "/v3/geocode/regeo", query: [
             URLQueryItem(name: "key", value: key),
@@ -171,7 +171,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func around(keywords: String?, types: String?, near coordinate: CLLocationCoordinate2D, radius: Int) async throws -> [Place] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
         var query = [
             URLQueryItem(name: "key", value: key),
@@ -194,7 +194,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func placeDetail(id: String) async throws -> Place {
-        let key = try requireKey()
+        let key = try await requireKey()
         let json = try await get(path: "/v5/place/detail", query: [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "id", value: id),
@@ -206,7 +206,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func drivingRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originGcj = CoordinateTransform.wgs84ToGcj02(origin)
         let destGcj = CoordinateTransform.wgs84ToGcj02(destination.coordinate)
         var query = [
@@ -226,7 +226,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func walkingRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originGcj = CoordinateTransform.wgs84ToGcj02(origin)
         let destGcj = CoordinateTransform.wgs84ToGcj02(destination.coordinate)
         let json = try await get(path: "/v5/direction/walking", query: [
@@ -242,7 +242,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func transitRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originPlace = try await reverseGeocode(origin)
         try Task.checkCancellation()
         var destPlace = destination
@@ -339,7 +339,9 @@ final class AMapWebProvider: MapDataProvider {
         return AMapRouteParser.transitRoutes(from: json, originGCJ: origin, destinationGCJ: destination)
     }
 
-    private func requireKey() throws -> String {
+    private func requireKey() async throws -> String {
+        await settings.waitForAMapKey()
+        try Task.checkCancellation()
         let key = settings.resolvedAMapKey
         guard !key.isEmpty else { throw MapDataError.missingAMapKey }
         return key

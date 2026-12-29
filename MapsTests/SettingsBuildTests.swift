@@ -6,6 +6,29 @@ import UIKit
 @testable import Maps
 
 final class SettingsBuildTests: XCTestCase {
+    @MainActor
+    func testKeyRestoreDoesNotBlockMainThreadAndSharesResult() async {
+        let settings = SettingsStore(keychainAccount: nil)
+        settings.restoreAMapKey { Thread.isMainThread ? "wrong-thread" : "fixture" }
+        XCTAssertTrue(settings.isRestoringAMapKey)
+        XCTAssertTrue(settings.amapWebKey.isEmpty)
+        await settings.waitForAMapKey()
+        XCTAssertEqual(settings.amapWebKey, "fixture")
+        XCTAssertFalse(settings.isRestoringAMapKey)
+    }
+
+    @MainActor
+    func testLateKeyRestoreCannotUndoSaveOrRemoval() async {
+        let settings = SettingsStore(keychainAccount: nil)
+        for newValue in ["new-value", ""] {
+            let restore = settings.restoreAMapKey { "old-value" }
+            settings.setAMapKey(newValue)
+            await restore.value
+            XCTAssertEqual(settings.amapWebKey, newValue)
+            XCTAssertFalse(settings.isRestoringAMapKey)
+        }
+    }
+
     func testReadsSixCharactersIncludingLeadingZeroAndLocalChanges() throws {
         let data = Data(#"{"revision":"0f3ad7","hasLocalChanges":true}"#.utf8)
         let build = try XCTUnwrap(AppBuildRevision.decode(data))

@@ -103,7 +103,9 @@ struct ProfileSettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .onAppear {
+            .task {
+                await session.settings.waitForAMapKey()
+                guard !Task.isCancelled, draftKey.isEmpty else { return }
                 draftKey = session.settings.amapWebKey
             }
         }
