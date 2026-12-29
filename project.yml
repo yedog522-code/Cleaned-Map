@@ -125,7 +125,7 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
         SWIFT_EMIT_LOC_STRINGS: YES
 schemes:
-  Maps:
+  Maps: &mapsScheme
     build:
       targets:
         Maps: all
@@ -135,7 +135,8 @@ schemes:
           script: |
             /bin/sh "$SRCROOT/Scripts/WriteGitRevision.sh"
     run:
-      config: Debug
+      config: Release
+      debugEnabled: false
     test:
       config: Debug
       targets:
@@ -144,3 +145,8 @@ schemes:
       config: Release
     archive:
       config: Release
+  Maps-Debug:
+    <<: *mapsScheme
+    run:
+      config: Debug
+      debugEnabled: true

@@ -12,7 +12,7 @@ matches_sources() {
     repo=$1
     commit=$2
     set -- Maps MapsWidgets Shared MapsTests Maps.xcodeproj/project.pbxproj \
-        Maps.xcodeproj/xcshareddata/xcschemes/Maps.xcscheme Scripts/WriteGitRevision.sh project.yml
+        Maps.xcodeproj/xcshareddata/xcschemes Scripts/WriteGitRevision.sh project.yml
     # Keep paths relative to the sources, even when the checkout is nested.
     git --git-dir="$repo/.git" --work-tree="$SRCROOT" diff --quiet --no-ext-diff "$commit" -- "$@" || return 1
     extra=$(git --git-dir="$repo/.git" --work-tree="$SRCROOT" ls-files --others --exclude-standard -- "$@") || return 1
