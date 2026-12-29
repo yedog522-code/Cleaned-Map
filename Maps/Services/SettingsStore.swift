@@ -68,3 +68,22 @@ final class SettingsStore {
         defaults.removeObject(forKey: "maps.amapWebKey.present")
     }
 }
+
+/// The revision is captured when the app is built, including for offline installs.
+struct AppBuildRevision: Decodable {
+    let revision: String
+    let hasLocalChanges: Bool
+
+    static let current: AppBuildRevision? = {
+        guard let url = Bundle.main.url(forResource: "MapsGitRevision", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return decode(data)
+    }()
+
+    static func decode(_ data: Data) -> AppBuildRevision? {
+        guard let build = try? JSONDecoder().decode(Self.self, from: data),
+              build.revision.utf8.count == 6,
+              build.revision.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        return build
+    }
+}

@@ -25,6 +25,17 @@ targets:
     dependencies:
       - target: MapsWidgets
         embed: true
+    postBuildScripts:
+      - name: Write Git Revision
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        inputFiles:
+          - $(SRCROOT)/Scripts/WriteGitRevision.sh
+          - $(SRCROOT)
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MapsGitRevision.json
+        script: |
+          /bin/sh "$SCRIPT_INPUT_FILE_0"
     info:
       path: Maps/Info.plist
       properties:

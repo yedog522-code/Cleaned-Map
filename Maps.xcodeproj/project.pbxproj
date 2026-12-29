@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		01F2EAC76C7760E0A962A1D0 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 670BD42BB74E69F9320E88BE /* Models.swift */; };
 		0B43D868FB3B263ED185ED3A /* RequestGenerationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */; };
+		F821A0F22387480DBB12AEE6 /* SettingsBuildTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */; };
 		C8E41A7B2D904F61A3B5C701 /* LocationPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8E41A7B2D904F61A3B5C702 /* LocationPipelineTests.swift */; };
 		7C1A2B3D4E5F60718293A4B2 /* NavigationControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C1A2B3D4E5F60718293A4B1 /* NavigationControlsTests.swift */; };
 		1B463E021ED9A0002DCE9337 /* AMapJSONTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F0C9AD95B3872AD854ACE05 /* AMapJSONTests.swift */; };
@@ -125,6 +126,7 @@
 		A48B0E9F7DD7A5B72EDE39AF /* MapChromeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapChromeViews.swift; sourceTree = "<group>"; };
 		AA3F28C86172D0FE84138495 /* NavigationViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationViews.swift; sourceTree = "<group>"; };
 		ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RequestGenerationTests.swift; sourceTree = "<group>"; };
+		2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsBuildTests.swift; sourceTree = "<group>"; };
 		C8E41A7B2D904F61A3B5C702 /* LocationPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationPipelineTests.swift; sourceTree = "<group>"; };
 		7C1A2B3D4E5F60718293A4B1 /* NavigationControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationControlsTests.swift; sourceTree = "<group>"; };
 		B18E95CBD1B8C941889B760B /* Formatters.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Formatters.swift; sourceTree = "<group>"; };
@@ -260,6 +262,7 @@
 				C1A71E10B2C34D5E6F70810D /* NavigationLiveActivityTests.swift */,
 				D4E5F60718293A4B5C6D7E04 /* POIIconResolverTests.swift */,
 				ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */,
+				2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */,
 			);
 			path = MapsTests;
 			sourceTree = "<group>";
@@ -338,6 +341,7 @@
 			buildPhases = (
 				A4AFBC5FE3ACC8A6DF51825F /* Sources */,
 				9BC911D0D35E21939A147CB3 /* Resources */,
+				75E1778E18C547C7AE2CDAA4 /* Write Git Revision */,
 				C1A71E10B2C34D5E6F708111 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
@@ -424,6 +428,28 @@
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXShellScriptBuildPhase section */
+		75E1778E18C547C7AE2CDAA4 /* Write Git Revision */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/Scripts/WriteGitRevision.sh",
+				"$(SRCROOT)",
+			);
+			name = "Write Git Revision";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MapsGitRevision.json",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SCRIPT_INPUT_FILE_0\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		27BEAFB43CF0FF8BC21B8A16 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -436,6 +462,7 @@
 				9DE940CBEE1DACCFFA9896A1 /* MapSessionCancellationTests.swift in Sources */,
 				56676560AB49478E9A4DE06C /* NavigationEngineTests.swift in Sources */,
 				0B43D868FB3B263ED185ED3A /* RequestGenerationTests.swift in Sources */,
+				F821A0F22387480DBB12AEE6 /* SettingsBuildTests.swift in Sources */,
 				C8E41A7B2D904F61A3B5C701 /* LocationPipelineTests.swift in Sources */,
 				7C1A2B3D4E5F60718293A4B2 /* NavigationControlsTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B03 /* NavigationCameraFramingTests.swift in Sources */,

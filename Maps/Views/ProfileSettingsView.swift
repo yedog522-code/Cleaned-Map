@@ -10,18 +10,8 @@ struct ProfileSettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 14) {
-                        ProfileAvatarButton(action: {})
-                            .allowsHitTesting(false)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("地图")
-                                .font(.title3.weight(.semibold))
-                            Text("可切换 iOS 18 与 iOS 27 液态玻璃界面")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
+                    SettingsAppHeader(build: AppBuildRevision.current)
+                        .padding(.vertical, 6)
                 }
 
                 Section {
@@ -144,6 +134,80 @@ struct ProfileSettingsView: View {
             .onAppear {
                 draftKey = session.settings.amapWebKey
             }
+        }
+    }
+}
+
+struct SettingsAppHeader: View {
+    let build: AppBuildRevision?
+    @Environment(\.mapsUIStyle) private var style
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                iconAndTitle.fixedSize()
+                Spacer(minLength: 0)
+                revisionLabel.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                iconAndTitle
+                revisionLabel
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var iconAndTitle: some View {
+        HStack(spacing: 14) {
+            appIcon.accessibilityHidden(true)
+            title
+        }
+    }
+
+    @ViewBuilder private var appIcon: some View {
+        let image = Image("SettingsAppIcon").resizable().frame(width: 48, height: 48)
+        if style.isLiquidGlass, #available(iOS 26.0, *) {
+            image.clipShape(ConcentricRectangle(corners: .concentric(minimum: 12), isUniform: true))
+        } else {
+            image.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("地图")
+                .font(.title3.weight(.semibold))
+            if let version {
+                Text(build?.hasLocalChanges == true ? "版本 \(version) · 含本地修改" : "版本 \(version)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var revisionLabel: some View {
+        if let build {
+            HStack(spacing: 6) {
+                Text("Git")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: build.revision)
+                    .font(.system(.subheadline, design: .monospaced, weight: .semibold))
+                    .textSelection(.enabled)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(.quaternary, in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Git 版本 \(build.revision.map(String.init).joined(separator: " "))")
+        } else {
+            Text("本地构建")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }
