@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct RootView: View {
-    @State private var session = MapSession()
+    @Bindable var session: MapSession
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("maps.uiStyle") private var storedUIStyle = UIStyle.liquidGlass27.rawValue
 
