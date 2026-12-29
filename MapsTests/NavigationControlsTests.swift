@@ -596,6 +596,47 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertGreaterThan(session.navigationProgress?.nextTurnMeters ?? 0, 400)
     }
 
+    func testDragSuspendsGPSBeforeMapKitReportsUserPositioning() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        let camera = session.cameraPosition
+        session.mapGestureChanged(active: true, panned: true)
+        session.locationService.accept(zoomFix(hangzhou, speed: 28, after: 1))
+        session.mapGestureChanged(active: false, panned: false)
+        session.locationService.accept(zoomFix(hangzhou, speed: 28, after: 2))
+        XCTAssertEqual(session.followMode, .none)
+        XCTAssertEqual(session.cameraPosition, camera)
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.followMode, .heading)
+        XCTAssertNotEqual(session.cameraPosition, camera)
+    }
+
+    func testRealTimerWaitsForReleaseAndRestoresNearTurnWithoutNewGPS() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.twoD)
+        session.setNavigationMapOrientation(.northUp)
+        let near = MapSession.coordinate(destination, movedMeters: 90, bearingDegrees: 180)
+        session.locationService.accept(zoomFix(near, speed: 12, after: 1))
+        var pan = try XCTUnwrap(session.cameraPosition.camera)
+        pan.centerCoordinate = hangzhou
+        pan.distance *= 1.03
+        session.mapGestureChanged(active: true, panned: true)
+        session.updateMapCamera(pan, positionedByUser: true)
+        session.finishMapCameraChange(pan, positionedByUser: true)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.followMode, .none)
+        try await Task.sleep(for: .seconds(2.2))
+        XCTAssertEqual(session.followMode, .none)
+        session.mapGestureChanged(active: false, panned: false)
+        try await Task.sleep(for: .seconds(6.5))
+        XCTAssertEqual(session.followMode, .none, "The 8s wait cannot begin while a finger is down")
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(session.followMode, .follow)
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 0)
+    }
+
     func testMotionHeadingDrivesCameraOnlyAfterStableTravelAndReleasesAtStop() async throws {
         let session = try await navigatingSession(mode: .driving)
         defer { session.endNavigation() }

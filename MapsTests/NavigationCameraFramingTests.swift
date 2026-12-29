@@ -21,6 +21,27 @@ final class NavigationCameraFramingTests: XCTestCase {
                            remainingDurationSeconds: 100, hasArrived: false)
     }
 
+    func testDrivingReturnPrioritizesPhysicalTurnAndCapsEveryDelay() {
+        var progress = NavigationProgress(stepIndex: 1, distanceToManeuverMeters: 1_000,
+                                          remainingDistanceMeters: 3_000, remainingDurationSeconds: 150,
+                                          hasArrived: false)
+        func policy(_ speed: Double) -> NavigationReturnTiming {
+            NavigationReturnTiming.policy(mode: .driving, speed: speed, progress: progress)
+        }
+        XCTAssertEqual(policy(12).wait, 25)
+        XCTAssertEqual(policy(30).wait, 40)
+        XCTAssertEqual(policy(30).animation, 1.4)
+        progress.distanceToManeuverMeters = 380
+        XCTAssertEqual(policy(30).wait, 8)
+        XCTAssertEqual(policy(12).wait, 25)
+        progress.distanceToAnnouncedTurnMeters = 12
+        XCTAssertEqual(policy(12).wait, 8)
+        XCTAssertEqual(policy(12).animation, 0.7)
+        for speed in [-1, 0, 10, 20, 50, .nan] {
+            XCTAssertLessThan(policy(speed).wait + policy(speed).animation, 60)
+        }
+    }
+
     func testAutoZoomCruiseAndApproachByDistanceAndTime() {
         for (kmh, meters, expected): (Double, Double, Double) in [
             (0, 1500, 700), (5, 1500, 550), (20, 1500, 700), (40, 1500, 900), (60, 1500, 1200),

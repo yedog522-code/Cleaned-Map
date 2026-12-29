@@ -43,6 +43,9 @@ enum MapCompassLayout {
 struct MapCanvasView: View {
     @Bindable var session: MapSession
     @Namespace private var mapScope
+    @GestureState private var dragging = false
+    @GestureState private var pinching = false
+    @GestureState private var rotating = false
 
     var body: some View {
         Map(position: $session.cameraPosition, interactionModes: .all, scope: mapScope) {
@@ -96,6 +99,18 @@ struct MapCanvasView: View {
             guard CLLocationCoordinate2DIsValid(context.region.center) else { return }
             session.visibleRegion = context.region
             session.finishMapCameraChange(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 3).updating($dragging) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .simultaneousGesture(MagnifyGesture().updating($pinching) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .simultaneousGesture(RotateGesture().updating($rotating) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .onChange(of: [dragging, pinching, rotating]) { _, states in
+            session.mapGestureChanged(active: states.contains(true), panned: dragging)
         }
         .simultaneousGesture(TapGesture().onEnded {
             session.dismissKeyboard()

@@ -211,3 +211,18 @@ struct NavigationAutoZoom {
         return y
     }
 }
+
+struct NavigationReturnTiming: Equatable {
+    let wait: TimeInterval
+    let animation: TimeInterval
+
+    static func policy(mode: TransportMode, speed: Double, progress: NavigationProgress?) -> Self {
+        let drivingSpeed = mode == .driving && (0...70).contains(speed) ? speed : 0
+        if let progress, !progress.hasArrived, !progress.isOffRoute,
+           progress.nextTurnMeters <= max(mode == .driving ? 120 : 35, drivingSpeed * 15) {
+            return Self(wait: 8, animation: 0.7)
+        }
+        if drivingSpeed >= 20 { return Self(wait: 40, animation: 1.4) }
+        return Self(wait: 25, animation: 1.0)
+    }
+}
