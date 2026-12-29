@@ -677,6 +677,78 @@ final class NavigationControlsTests: XCTestCase {
                             ], mode: .driving, source: source, usesGCJGeometry: gcj)
     }
 
+    func testOverviewClipsTravelledLineSelectsByTapAndRestoresChosenCamera() async throws {
+        let provider = MockMapProvider()
+        let fork = MapSession.coordinate(hangzhou, movedMeters: 180, bearingDegrees: 0)
+        let bend = MapSession.coordinate(fork, movedMeters: 220, bearingDegrees: 90)
+        let primary = road("中河路", from: hangzhou)
+        var alternate = road("延安路", from: hangzhou, via: bend, seconds: 410)
+        alternate.coordinates.insert(GeoPoint(fork), at: 1)
+        provider.routeHandler = { _ in [primary, alternate] }
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        session.setNavigationMapOrientation(.northUp)
+        session.setNavigationPerspective(.twoD)
+        let car = MapSession.coordinate(hangzhou, movedMeters: 60, bearingDegrees: 0)
+        session.locationService.accept(zoomFix(car, speed: 14, after: 1))
+        let before = try XCTUnwrap(session.navigationProgress)
+        session.toggleNavigationOverview()
+        XCTAssertTrue(session.isNavigationOverview)
+        XCTAssertEqual(session.followMode, .none)
+        XCTAssertEqual(session.tripStart, GeoPoint(hangzhou))
+        XCTAssertEqual(session.overviewRoutes.count, 2)
+        let clipped = try XCTUnwrap(session.overviewRoutes.first?.points.first)
+        XCTAssertLessThan(clipped.distance(to: GeoPoint(car)), 1)
+        let rect = try XCTUnwrap(session.cameraPosition.rect)
+        for point in [hangzhou, destination, bend] { XCTAssertTrue(rect.contains(MKMapPoint(point))) }
+        let nearest = NavigationOverviewRoute.nearest(to: bend, within: 15, routes: session.overviewRoutes, selected: 0)
+        XCTAssertEqual(nearest, 1)
+        XCTAssertNil(NavigationOverviewRoute.nearest(to: hangzhou, within: 15, routes: session.overviewRoutes, selected: 0))
+        session.chooseNavigationRoute(try XCTUnwrap(nearest))
+        XCTAssertEqual(session.selectedRouteIndex, 1)
+        XCTAssertEqual(session.currentNavigationStep?.instruction, "延安路")
+        let after = try XCTUnwrap(session.navigationProgress)
+        XCTAssertGreaterThan(after.remainingDistanceMeters, before.remainingDistanceMeters)
+        XCTAssertGreaterThan(after.remainingDurationSeconds, before.remainingDurationSeconds)
+        XCTAssertTrue(NavigationLiveActivityManager.shared.isRunning)
+        XCTAssertTrue(session.isNavigationOverview)
+        session.showTrafficOnly = true
+        session.returnToCurrentLocation()
+        XCTAssertFalse(session.showTrafficOnly)
+        XCTAssertFalse(session.isNavigationOverview)
+        XCTAssertEqual(session.followMode, .follow)
+        XCTAssertEqual(session.cameraPosition.camera?.pitch, 0)
+        XCTAssertEqual(session.cameraPosition.camera?.heading, 0)
+    }
+
+    func testAlternativesAfterMissedForkComeFromCurrentPosition() async throws {
+        let provider = MockMapProvider()
+        let old = road("old", from: hangzhou)
+        let missed = road("missed", from: hangzhou, via: MapSession.coordinate(hangzhou, movedMeters: 200, bearingDegrees: 90))
+        provider.routeHandler = { _ in [old, missed] }
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+        let car = MapSession.coordinate(hangzhou, movedMeters: 320, bearingDegrees: 0)
+        let fresh = road("fresh", from: car, via: MapSession.coordinate(car, movedMeters: 120, bearingDegrees: 90))
+        provider.routeHandler = { _ in [fresh] }
+        session.locationService.accept(zoomFix(car, speed: 15, after: 1))
+        session.toggleNavigationOverview()
+        XCTAssertEqual(session.overviewRoutes.map(\.id), [0])
+        session.chooseNavigationRoute(1)
+        XCTAssertEqual(session.selectedRoute?.id, "old")
+        try await waitFor { session.overviewRoutes.count == 2 }
+        XCTAssertEqual(provider.routeOrigins.last, GeoPoint(car))
+        session.chooseNavigationRoute(1)
+        XCTAssertEqual(session.selectedRoute?.id, "fresh")
+        XCTAssertEqual(session.tripStart, GeoPoint(hangzhou))
+    }
+
     func testDeviationReplansInPlaceWithBothProvidersAndPreservesCamera() async throws {
         for source in [MapDataSource.appleMapKit, .amap] {
             let provider = MockMapProvider()
@@ -778,9 +850,8 @@ final class NavigationControlsTests: XCTestCase {
         session.startNavigation()
         defer { session.endNavigation() }
         XCTAssertEqual(session.navigationProgress?.remainingDurationSeconds ?? 0, 350, accuracy: 1)
-        session.endNavigation()
-        session.selectRoute(1)
-        session.startNavigation()
+        session.toggleNavigationOverview()
+        session.chooseNavigationRoute(1)
         XCTAssertEqual(session.navigationProgress?.remainingDurationSeconds ?? 0, 410, accuracy: 1)
         XCTAssertEqual(provider.etaRequests, 1)
         XCTAssertFalse(DrivingETA(distance: 700, duration: 80).matches(900))

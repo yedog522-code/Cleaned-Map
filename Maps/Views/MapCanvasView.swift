@@ -48,6 +48,23 @@ struct MapCanvasView: View {
     @GestureState private var rotating = false
 
     var body: some View {
+        MapReader { proxy in
+            canvas
+                .simultaneousGesture(SpatialTapGesture().onEnded { event in
+                    session.dismissKeyboard()
+                    guard session.isNavigationOverview, !session.showTrafficOnly,
+                          let coordinate = proxy.convert(event.location, from: .local),
+                          let edge = proxy.convert(CGPoint(x: event.location.x + 22, y: event.location.y), from: .local),
+                          let index = NavigationOverviewRoute.nearest(
+                            to: coordinate, within: GeoPoint(coordinate).distance(to: GeoPoint(edge)),
+                            routes: session.overviewRoutes, selected: session.selectedRouteIndex
+                          ) else { return }
+                    session.chooseNavigationRoute(index)
+                })
+        }
+    }
+
+    private var canvas: some View {
         Map(position: $session.cameraPosition, interactionModes: .all, scope: mapScope) {
             if session.panel == .navigation {
                 UserAnnotation { userLocation in
@@ -61,6 +78,9 @@ struct MapCanvasView: View {
                 UserAnnotation()
             }
 
+            if session.isNavigationOverview, let start = session.tripStart {
+                Marker("起点", systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
+            }
             ForEach(session.searchResults) { place in
                 Marker(place.name, coordinate: place.coordinate)
                     .tint(place.id == session.selectedPlace?.id ? MapsTheme.pin : MapsTheme.blue)
@@ -71,10 +91,16 @@ struct MapCanvasView: View {
                     .tint(MapsTheme.pin)
             }
 
-            RouteOverlays(
-                routes: session.routes,
-                selectedRouteIndex: session.selectedRouteIndex
-            )
+            if session.isNavigationOverview {
+                if !session.showTrafficOnly {
+                    OverviewOverlays(routes: session.overviewRoutes, selected: session.selectedRouteIndex)
+                }
+            } else {
+                RouteOverlays(
+                    routes: session.panel == .navigation ? session.selectedRoute.map { [$0] } ?? [] : session.routes,
+                    selectedRouteIndex: session.panel == .navigation ? 0 : session.selectedRouteIndex
+                )
+            }
         }
         // Map keeps the UserAnnotation created on first appearance. Recreate it
         // when navigation starts so the directional arrow replaces the home dot.
@@ -92,6 +118,7 @@ struct MapCanvasView: View {
         // otherwise the compass stays at 北 and a tap cannot reset the heading.
         .mapScope(mapScope)
         .safeAreaPadding(.bottom, session.mapBottomInset)
+        .safeAreaPadding(.top, session.isNavigationOverview ? session.mapTopInset : 0)
         .onMapCameraChange(frequency: .continuous) { context in
             session.updateMapCamera(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
         }
@@ -112,9 +139,6 @@ struct MapCanvasView: View {
         .onChange(of: [dragging, pinching, rotating]) { _, states in
             session.mapGestureChanged(active: states.contains(true), panned: dragging)
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            session.dismissKeyboard()
-        })
     }
 }
 
@@ -189,6 +213,28 @@ private struct NavigationArrowGroundPerspective: GeometryEffect {
                 pitchDegrees: pitchDegrees
             )
         )
+    }
+}
+
+private struct OverviewOverlays: MapContent {
+    let routes: [NavigationOverviewRoute]
+    let selected: Int
+
+    var body: some MapContent {
+        ForEach(routes) { route in
+            if route.points.count >= 2 {
+                MapPolyline(coordinates: route.points.map(\.coordinate))
+                    .stroke(route.id == selected ? RouteOverlayStyle.selectedColor : Color.indigo.opacity(0.68),
+                            style: StrokeStyle(
+                                lineWidth: route.id == selected ? RouteOverlayStyle.selectedLineWidth : 6,
+                                lineCap: .round, lineJoin: .round
+                            ))
+                    .mapOverlayLevel(level: route.id == selected ? .aboveLabels : .aboveRoads)
+                if route.id == selected {
+                    TrafficOverlays(sections: route.trafficSections)
+                }
+            }
+        }
     }
 }
 

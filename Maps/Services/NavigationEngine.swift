@@ -11,6 +11,8 @@ struct NavigationProgress: Equatable {
     /// The matcher can advance before the user physically passes the junction.
     var distanceToAnnouncedTurnMeters: Double? = nil
     var distanceOffRouteMeters: Double? = nil
+    var segmentIndex: Int = 0
+    var segmentFraction: Double = 0
 
     var nextTurnMeters: Double { distanceToAnnouncedTurnMeters ?? distanceToManeuverMeters }
 }
@@ -103,7 +105,9 @@ struct NavigationEngine {
             hasArrived: arrived,
             isOffRoute: offRoute,
             distanceToAnnouncedTurnMeters: announcedTurn,
-            distanceOffRouteMeters: snap.distanceOff
+            distanceOffRouteMeters: snap.distanceOff,
+            segmentIndex: snap.segmentIndex,
+            segmentFraction: snap.fraction
         )
     }
 
@@ -128,6 +132,17 @@ struct NavigationEngine {
         return best
     }
 
+    func remainingGeometry(at progress: NavigationProgress) -> [GeoPoint] {
+        let i = progress.segmentIndex
+        guard geometry.indices.contains(i + 1), i >= 0 else { return geometry }
+        let a = geometry[i], b = geometry[i + 1]
+        let start = GeoPoint(
+            latitude: a.latitude + (b.latitude - a.latitude) * progress.segmentFraction,
+            longitude: a.longitude + (b.longitude - a.longitude) * progress.segmentFraction
+        )
+        return [start] + geometry[(i + 1)...]
+    }
+
     /// TMC coordinates share the route's datum. Only color sections we can
     /// locate on the remaining line so an overview never redraws the past trip.
     func remainingTraffic(on remaining: [GeoPoint]) -> [TrafficSection] {
@@ -142,6 +157,14 @@ struct NavigationEngine {
             guard points.count >= 2 else { return nil }
             return TrafficSection(id: section.id, status: section.status, coordinates: points)
         }
+    }
+
+    static func distance(from point: CLLocationCoordinate2D, to line: [GeoPoint]) -> Double {
+        var nearest = Double.infinity
+        for index in line.indices.dropLast() {
+            nearest = min(nearest, project(point, onto: line[index], line[index + 1]).distance)
+        }
+        return nearest
     }
 
     static func routeGeometry(_ route: PlannedRoute) -> [GeoPoint] {
@@ -254,6 +277,8 @@ struct NavigationEngine {
         var distanceAlong: Double
         var distanceOff: Double
         var routeLength: Double
+        var segmentIndex = 0
+        var fraction = 0.0
     }
 
     /// Consecutive segments share a bounding box and a starting distance. Skipping
@@ -322,6 +347,8 @@ struct NavigationEngine {
         }
         var bestOff = CLLocationDistance.greatestFiniteMagnitude
         var bestAlong = 0.0
+        var bestIndex = 0
+        var fraction = 0.0
         for block in blocks {
             guard block.canMatch(coordinate, within: min(bestOff, cutoff) + 0.001) else { continue }
             var traveled = block.startDistance
@@ -331,11 +358,14 @@ struct NavigationEngine {
                 if projection.distance < bestOff {
                     bestOff = projection.distance
                     bestAlong = traveled + segment * projection.t
+                    bestIndex = index
+                    fraction = projection.t
                 }
                 traveled += segment
             }
         }
-        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: blocks.last?.endDistance ?? 0)
+        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: blocks.last?.endDistance ?? 0,
+                         segmentIndex: bestIndex, fraction: fraction)
     }
 
     private static func project(
