@@ -502,10 +502,12 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertTrue(session.navigationAutoZoomEnabled)
         var zoom = try XCTUnwrap(session.cameraPosition.camera)
         zoom.distance = 1_700
+        // MapKit owns cameraPosition during a live pinch. Finish the gesture
+        // after the finger lifts so a centered zoom can keep the new scale.
         session.mapGestureChanged(active: true, panned: false, pinched: true)
         session.updateMapCamera(zoom, positionedByUser: true)
-        session.finishMapCameraChange(zoom, positionedByUser: true)
         session.mapGestureChanged(active: false, panned: false, pinched: false)
+        session.finishMapCameraChange(zoom, positionedByUser: true)
         XCTAssertFalse(session.navigationAutoZoomEnabled)
         XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
     }
