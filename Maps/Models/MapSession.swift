@@ -94,6 +94,7 @@ final class MapSession {
     @ObservationIgnored private var touchingMap = false
     @ObservationIgnored private var gesturePanned = false
     @ObservationIgnored private var gesturePinched = false
+    @ObservationIgnored private var applyCenteredZoomAfterGesture = false
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -244,6 +245,9 @@ final class MapSession {
             touchingMap = false
             gestureStartCenter = nil
             gestureStartDistance = nil
+            gesturePanned = false
+            gesturePinched = false
+            applyCenteredZoomAfterGesture = false
             zoomDeadline = nil
             categoryBackfillTask?.cancel()
             categoryBackfillTask = nil
@@ -510,8 +514,12 @@ final class MapSession {
         zoomDeadline = nil
         navigationCamera = camera
         defer {
-            gesturePanned = false
-            gesturePinched = false
+            // Keep pan/pinch flags while fingers are still down. MapKit can end
+            // a camera change before SwiftUI reports the gesture as finished.
+            if !touchingMap {
+                gesturePanned = false
+                gesturePinched = false
+            }
         }
         guard !isNavigationOverview else {
             overviewManuallyMoved = true
@@ -525,7 +533,11 @@ final class MapSession {
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
             manualZoomForTrip = true
             if !gesturePanned, moved < max(3, start * 0.01), followMode != .none {
-                applyNavigationCamera()
+                if touchingMap {
+                    applyCenteredZoomAfterGesture = true
+                } else {
+                    applyNavigationCamera()
+                }
                 return
             }
         }
@@ -553,7 +565,9 @@ final class MapSession {
     func userDidPanMap() {
         cancelHeadingCamera()
         gestureStartDistance = nil
-        gesturePinched = false
+        applyCenteredZoomAfterGesture = false
+        // A concurrent drag callback must not erase a pinch recorded for this gesture.
+        if !touchingMap { gesturePinched = false }
         zoomDeadline = nil
         // MapKit already moved the camera. Never restore an earlier visible region here.
         mayFitResponse = false
@@ -568,8 +582,13 @@ final class MapSession {
     // A stationary finger during a long drag need not generate camera callbacks.
     func mapGestureChanged(active: Bool, panned: Bool, pinched: Bool = false) {
         guard panel == .navigation else { return }
-        touchingMap = active
         if active {
+            if !touchingMap {
+                gesturePanned = false
+                gesturePinched = false
+                applyCenteredZoomAfterGesture = false
+            }
+            touchingMap = true
             gesturePanned = gesturePanned || panned
             gesturePinched = gesturePinched || pinched
             // MapKit's positionedByUser flag can lag the first drag frame.
@@ -579,9 +598,14 @@ final class MapSession {
             zoomDeadline = nil
             if isNavigationOverview { overviewManuallyMoved = true }
         } else {
+            touchingMap = false
             if gestureStartDistance == nil {
                 gesturePanned = false
                 gesturePinched = false
+                if applyCenteredZoomAfterGesture {
+                    applyCenteredZoomAfterGesture = false
+                    applyNavigationCamera()
+                }
             }
             scheduleAutoReturn()
         }
@@ -628,6 +652,8 @@ final class MapSession {
         gestureStartDistance = nil
         gestureStartCenter = nil
         gesturePanned = false
+        gesturePinched = false
+        applyCenteredZoomAfterGesture = false
         followMode = navigationMapOrientation == .compass ? .heading : .follow
         returningUntil = .now + .seconds(animation)
         zoomDeadline = nil
@@ -1304,6 +1330,7 @@ final class MapSession {
         touchingMap = false
         gesturePanned = false
         gesturePinched = false
+        applyCenteredZoomAfterGesture = false
         gestureStartCenter = nil
         deviation = OffRouteDetector()
         rerouteUnavailable = false

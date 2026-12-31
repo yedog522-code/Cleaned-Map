@@ -493,6 +493,7 @@ final class NavigationControlsTests: XCTestCase {
         pan.pitch = NavigationCameraFraming.threeDPitch
         session.mapGestureChanged(active: true, panned: true, pinched: false)
         session.updateMapCamera(pan, positionedByUser: true)
+        // MapKit can report the camera as settled before SwiftUI lifts the finger.
         session.finishMapCameraChange(pan, positionedByUser: true)
         session.mapGestureChanged(active: false, panned: false, pinched: false)
         XCTAssertTrue(session.navigationAutoZoomEnabled)
@@ -502,13 +503,29 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertTrue(session.navigationAutoZoomEnabled)
         var zoom = try XCTUnwrap(session.cameraPosition.camera)
         zoom.distance = 1_700
-        // MapKit owns cameraPosition during a live pinch. Finish the gesture
-        // after the finger lifts so a centered zoom can keep the new scale.
         session.mapGestureChanged(active: true, panned: false, pinched: true)
         session.updateMapCamera(zoom, positionedByUser: true)
-        session.mapGestureChanged(active: false, panned: false, pinched: false)
         session.finishMapCameraChange(zoom, positionedByUser: true)
         XCTAssertFalse(session.navigationAutoZoomEnabled)
+        session.mapGestureChanged(active: false, panned: false, pinched: false)
+        XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
+    }
+
+    func testConcurrentPanDoesNotErasePinchDuringTheSameGesture() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.threeD)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var camera = try XCTUnwrap(session.cameraPosition.camera)
+        camera.distance = 1_700
+        session.mapGestureChanged(active: true, panned: false, pinched: true)
+        session.updateMapCamera(camera, positionedByUser: true)
+        session.userDidPanMap()
+        session.mapGestureChanged(active: true, panned: true, pinched: false)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        session.mapGestureChanged(active: false, panned: false, pinched: false)
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        session.returnToCurrentLocation()
         XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
     }
 
