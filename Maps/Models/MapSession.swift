@@ -486,8 +486,11 @@ final class MapSession {
             // Capture the displayed scale once. Intermediate frames of a native
             // camera animation must never become the next requested distance.
             if positionedByUser, gestureStartDistance == nil {
-                gestureStartDistance = navigationCamera?.distance ?? navigationCameraDistance
-                gestureStartCenter = (navigationCamera ?? cameraPosition.camera).map { GeoPoint($0.centerCoordinate) }
+                // Measure from the camera MapKit is showing. Programmatic framing
+                // can leave `navigationCamera` behind after a pan or recenter.
+                let displayed = cameraPosition.camera ?? navigationCamera
+                gestureStartDistance = displayed?.distance ?? navigationCameraDistance
+                gestureStartCenter = displayed.map { GeoPoint($0.centerCoordinate) }
                 if isNavigationOverview { overviewManuallyMoved = true }
                 cancelAutoReturn()
                 cancelHeadingCamera()
@@ -1525,6 +1528,7 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
+        navigationCamera = framed
         guard cameraPosition.camera != framed else { return }
         updateMapCameraPitch(framed.pitch)
         // GPS and compass updates can arrive mid-zoom. Keep the original

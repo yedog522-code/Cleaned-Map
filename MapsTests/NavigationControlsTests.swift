@@ -508,7 +508,10 @@ final class NavigationControlsTests: XCTestCase {
         session.finishMapCameraChange(zoom, positionedByUser: true)
         XCTAssertFalse(session.navigationAutoZoomEnabled)
         session.mapGestureChanged(active: false, panned: false, pinched: false)
-        XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
+        XCTAssertEqual(
+            session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1,
+            "A centered pinch after a 3D pan must keep the user's scale"
+        )
     }
 
     func testConcurrentPanDoesNotErasePinchDuringTheSameGesture() async throws {
