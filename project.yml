@@ -42,6 +42,7 @@ targets:
         CFBundleDevelopmentRegion: zh-Hans
         CFBundleLocalizations:
           - zh-Hans
+          - en
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
@@ -109,6 +110,9 @@ targets:
       path: MapsWidgets/Info.plist
       properties:
         CFBundleDisplayName: 地图导航
+        CFBundleLocalizations:
+          - zh-Hans
+          - en
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:

@@ -40,15 +40,15 @@ enum MapDataSource: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .appleMapKit: return "Apple 原生 MapKit"
-        case .amap: return "高德地图（AMap）"
+        case .appleMapKit: return L10n.appleNativeMapKit
+        case .amap: return L10n.amapTitle
         }
     }
 
     var subtitle: String {
         switch self {
-        case .appleMapKit: return "默认数据源，无需配置即可搜索与规划路线"
-        case .amap: return "使用高德 Web 服务进行搜索、逆地理编码与路径规划"
+        case .appleMapKit: return L10n.appleMapKitSubtitle
+        case .amap: return L10n.amapSubtitle
         }
     }
 
@@ -70,10 +70,10 @@ enum MapVisualStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .standard: return "标准"
-        case .driving: return "驾车"
-        case .transit: return "公交"
-        case .satellite: return "卫星"
+        case .standard: return L10n.standard
+        case .driving: return L10n.driving
+        case .transit: return L10n.transit
+        case .satellite: return L10n.satellite
         }
     }
 
@@ -96,9 +96,9 @@ enum TransportMode: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .driving: return "驾车"
-        case .walking: return "步行"
-        case .transit: return "公交"
+        case .driving: return L10n.driving
+        case .walking: return L10n.walking
+        case .transit: return L10n.transit
         }
     }
 
@@ -132,8 +132,8 @@ enum NavigationMapOrientation: Equatable {
 
     var title: String {
         switch self {
-        case .northUp: return "始终朝北"
-        case .compass: return "始终和指南针方向相同"
+        case .northUp: return L10n.alwaysNorthUp
+        case .compass: return L10n.matchCompass
         }
     }
 }
@@ -153,8 +153,8 @@ enum NavigationMapPerspective: String, Equatable, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
-        case .twoD: return "平面地图"
-        case .threeD: return "倾斜导航视角"
+        case .twoD: return L10n.flatMap
+        case .threeD: return L10n.tiltedNavigation
         }
     }
 
@@ -298,22 +298,23 @@ enum AppPanel: Equatable {
 
 struct PlaceCategory: Identifiable, Hashable {
     let id: String
-    let title: String
     let symbolName: String
-    let mapKitQuery: String
     let mapKitPOI: MKPointOfInterestCategory?
     let amapKeywords: String
     let amapTypes: String
 
+    var title: String { L10n.categoryTitle(id) }
+    var mapKitQuery: String { L10n.categoryMapKitQuery(id) }
+
     static let all: [PlaceCategory] = [
-        PlaceCategory(id: "food", title: "美食", symbolName: "fork.knife", mapKitQuery: "餐厅", mapKitPOI: .restaurant, amapKeywords: "美食", amapTypes: "050000"),
-        PlaceCategory(id: "coffee", title: "咖啡", symbolName: "cup.and.saucer.fill", mapKitQuery: "咖啡", mapKitPOI: .cafe, amapKeywords: "咖啡", amapTypes: "050500"),
-        PlaceCategory(id: "park", title: "公园", symbolName: "leaf.fill", mapKitQuery: "公园", mapKitPOI: .park, amapKeywords: "公园", amapTypes: "110101"),
-        PlaceCategory(id: "parking", title: "停车场", symbolName: "parkingsign", mapKitQuery: "停车场", mapKitPOI: .parking, amapKeywords: "停车场", amapTypes: "150900"),
-        PlaceCategory(id: "gas", title: "加油站", symbolName: "fuelpump.fill", mapKitQuery: "加油站", mapKitPOI: .gasStation, amapKeywords: "加油站", amapTypes: "010100"),
-        PlaceCategory(id: "hotel", title: "酒店", symbolName: "bed.double.fill", mapKitQuery: "酒店", mapKitPOI: .hotel, amapKeywords: "酒店", amapTypes: "100000"),
-        PlaceCategory(id: "market", title: "超市", symbolName: "cart.fill", mapKitQuery: "超市", mapKitPOI: .foodMarket, amapKeywords: "超市", amapTypes: "060400"),
-        PlaceCategory(id: "hospital", title: "医院", symbolName: "cross.case.fill", mapKitQuery: "医院", mapKitPOI: .hospital, amapKeywords: "医院", amapTypes: "090100")
+        PlaceCategory(id: "food", symbolName: "fork.knife", mapKitPOI: .restaurant, amapKeywords: "美食", amapTypes: "050000"),
+        PlaceCategory(id: "coffee", symbolName: "cup.and.saucer.fill", mapKitPOI: .cafe, amapKeywords: "咖啡", amapTypes: "050500"),
+        PlaceCategory(id: "park", symbolName: "leaf.fill", mapKitPOI: .park, amapKeywords: "公园", amapTypes: "110101"),
+        PlaceCategory(id: "parking", symbolName: "parkingsign", mapKitPOI: .parking, amapKeywords: "停车场", amapTypes: "150900"),
+        PlaceCategory(id: "gas", symbolName: "fuelpump.fill", mapKitPOI: .gasStation, amapKeywords: "加油站", amapTypes: "010100"),
+        PlaceCategory(id: "hotel", symbolName: "bed.double.fill", mapKitPOI: .hotel, amapKeywords: "酒店", amapTypes: "100000"),
+        PlaceCategory(id: "market", symbolName: "cart.fill", mapKitPOI: .foodMarket, amapKeywords: "超市", amapTypes: "060400"),
+        PlaceCategory(id: "hospital", symbolName: "cross.case.fill", mapKitPOI: .hospital, amapKeywords: "医院", amapTypes: "090100")
     ]
 }
 
@@ -351,11 +352,11 @@ struct Place: Identifiable, Hashable, Codable {
         return parts.joined(separator: "\n")
     }
 
-    static func fromCoordinate(_ coordinate: CLLocationCoordinate2D, name: String = "地图选点") -> Place {
+    static func fromCoordinate(_ coordinate: CLLocationCoordinate2D, name: String = L10n.droppedPin) -> Place {
         Place(
             id: String(format: "pin-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
-            category: "地点",
+            category: L10n.placeFallback,
             categoryCode: nil,
             address: nil,
             point: GeoPoint(coordinate),
@@ -441,9 +442,9 @@ enum FrequentSlotKind: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .home: return "家"
-        case .work: return "公司"
-        case .school: return "学校"
+        case .home: return L10n.home
+        case .work: return L10n.work
+        case .school: return L10n.school
         }
     }
 
@@ -479,8 +480,8 @@ enum FrequentAssignmentTarget: Equatable, Identifiable {
     var title: String {
         switch self {
         case .slot(let kind): return kind.title
-        case .customNew: return "常用地点"
-        case .custom: return "常用地点"
+        case .customNew: return L10n.frequentPlaces
+        case .custom: return L10n.frequentPlaces
         }
     }
 }
@@ -513,7 +514,7 @@ enum MapDataError: LocalizedError {
     }
 
     static func searchFailure(_ error: Error) -> MapDataError {
-        if isOffline(error) { return .network("当前网络不可用，请联网后重试。") }
+        if isOffline(error) { return .network(L10n.networkUnavailable) }
         if let known = error as? MapDataError { return known }
         if let mapError = error as? MKError {
             switch mapError.code {
@@ -523,7 +524,7 @@ enum MapDataError: LocalizedError {
             }
         }
         if error is URLError {
-            return .network("暂时无法连接搜索服务，请检查网络后重试。")
+            return .network(L10n.searchServiceUnreachable)
         }
         return .searchUnavailable
     }
@@ -531,19 +532,19 @@ enum MapDataError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingAMapKey:
-            return "尚未填写高德 Web 服务 API Key。请点击右上角头像，在设置中粘贴 Key。"
+            return L10n.missingAMapKey
         case .amap(let message), .amapRateLimited(let message):
             return message
         case .noResults:
-            return "没有找到相关地点，请移动地图或换个关键词后重试。"
+            return L10n.noSearchResults
         case .throttled:
-            return "搜索过于频繁，请稍后重试。"
+            return L10n.searchThrottled
         case .searchUnavailable:
-            return "暂时无法搜索地点，请稍后重试。"
+            return L10n.searchUnavailable
         case .transitUnavailable:
-            return "暂时无法规划公交路线。可在 Apple 地图中查看公交，或填写高德 Key 以在应用内显示公交方案。"
+            return L10n.transitUnavailable
         case .locationUnavailable:
-            return "暂时无法获取当前位置"
+            return L10n.locationUnavailable
         case .network(let message):
             return message
         }
@@ -559,14 +560,14 @@ enum UIStyle: String, CaseIterable, Identifiable, Codable {
     var title: String {
         switch self {
         case .classic18: return "iOS 18"
-        case .liquidGlass27: return "iOS 27 液态玻璃"
+        case .liquidGlass27: return L10n.liquidGlass27
         }
     }
 
     var subtitle: String {
         switch self {
-        case .classic18: return "经典磨砂材质、分组圆角控件、贴底卡片"
-        case .liquidGlass27: return "悬浮玻璃胶囊、高光描边、同心圆角搜索卡片"
+        case .classic18: return L10n.classic18Subtitle
+        case .liquidGlass27: return L10n.liquidGlass27Subtitle
         }
     }
 

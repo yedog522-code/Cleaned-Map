@@ -106,7 +106,7 @@ enum AMapRouteParser {
             coordinates.append(contentsOf: polyline)
             let instruction = AMapJSON.string(step["instruction"])
                 ?? AMapJSON.string(step["road_name"])
-                ?? "继续前行"
+                ?? L10n.continueForward
             let distance = AMapJSON.double(step["step_distance"]) ?? AMapJSON.double(step["distance"]) ?? 0
             steps.append(
                 RouteStep(
@@ -179,7 +179,7 @@ enum AMapRouteParser {
                     steps.append(
                         RouteStep(
                             id: "amap-transit-\(index)-walk-\(offset)",
-                            instruction: "步行 \(MapsFormatters.distance(distance))",
+                            instruction: L10n.walkingDistance(MapsFormatters.distance(distance)),
                             distanceMeters: distance,
                             // NavigationEngine treats the point as the end of this leg.
                             point: walkPoints.count >= 2 ? walkPoints.last : nil,
@@ -203,7 +203,7 @@ enum AMapRouteParser {
                 from: segment["bus"],
                 index: index,
                 offset: offset,
-                fallbackName: "公交",
+                fallbackName: L10n.transit,
                 symbolName: "bus.fill",
                 coordinates: &coordinates,
                 steps: &steps,
@@ -215,7 +215,7 @@ enum AMapRouteParser {
                 from: segment["railway"],
                 index: index,
                 offset: offset,
-                fallbackName: "地铁",
+                fallbackName: L10n.subway,
                 symbolName: "tram.fill",
                 coordinates: &coordinates,
                 steps: &steps,
@@ -244,15 +244,15 @@ enum AMapRouteParser {
         let fareText: String?
         if let fareValue, fareValue > 0 {
             fareText = fareValue == fareValue.rounded()
-                ? String(format: "票价 %.0f 元", fareValue)
-                : String(format: "票价 %.1f 元", fareValue)
+                ? L10n.fareYuan(fareValue, fractionDigits: 0)
+                : L10n.fareYuan(fareValue, fractionDigits: 1)
         } else {
             fareText = nil
         }
         let walkingDistance = reportedWalkingDistance ?? computedWalkingDistance
         return PlannedRoute(
             id: "amap-transit-\(index)",
-            name: names.isEmpty ? "公交路线 \(index + 1)" : names.joined(separator: " → "),
+            name: names.isEmpty ? L10n.transitRouteNumber(index + 1) : names.joined(separator: " → "),
             distanceMeters: AMapJSON.double(transit["distance"]) ?? 0,
             durationSeconds: AMapJSON.double(cost?["duration"]) ?? AMapJSON.double(transit["duration"]) ?? 0,
             coordinates: coordinates,
@@ -301,13 +301,13 @@ enum AMapRouteParser {
         let viaCount = Int(AMapJSON.double(line["via_num"]) ?? 0)
         var via = [departure, arrival].filter { !$0.isEmpty }.joined(separator: " → ")
         if viaCount > 0 {
-            via = via.isEmpty ? "途经 \(viaCount) 站" : "\(via) · \(viaCount) 站"
+            via = via.isEmpty ? L10n.viaStops(viaCount) : L10n.viaAndStops(via, count: viaCount)
         }
         let isSubway = name.contains("地铁") || (AMapJSON.string(line["type"]) ?? "").contains("地铁")
         steps.append(
             RouteStep(
                 id: "amap-transit-\(index)-ride-\(offset)-\(fallbackName)",
-                instruction: via.isEmpty ? "乘坐 \(name)" : "乘坐 \(name)（\(via)）",
+                instruction: via.isEmpty ? L10n.rideLine(name) : L10n.rideLineVia(name, via: via),
                 distanceMeters: AMapJSON.double(line["distance"]) ?? 0,
                 point: linePoints.count >= 2 ? linePoints.last : nil,
                 symbolName: isSubway ? "tram.fill" : symbolName,

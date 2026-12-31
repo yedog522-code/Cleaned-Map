@@ -69,11 +69,11 @@ final class SettingsStore {
     var hasAMapKey: Bool { !resolvedAMapKey.isEmpty }
 
     var amapKeyStatusText: String {
-        if isRestoringAMapKey { return "正在读取本机钥匙串…" }
+        if isRestoringAMapKey { return L10n.restoringKeychain }
         if hasAMapKey {
-            return "已配置高德 Web 服务 Key"
+            return L10n.amapKeyConfigured
         }
-        return "尚未填写高德 Key"
+        return L10n.amapKeyMissing
     }
 
     init(defaults: UserDefaults = .standard, keychainAccount: String? = "amap.webServiceAPIKey") {

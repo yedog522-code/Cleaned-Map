@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-An Apple Maps-style native iOS maps app (v1 baseline). Built with Swift, SwiftUI, MapKit, and Core Location. The app interface is in Simplified Chinese, with no ads and no third-party SDKs.
+An Apple Maps-style native iOS maps app (v1 baseline). Built with Swift, SwiftUI, MapKit, and Core Location. The interface follows the system language: English when the system language is English, and Simplified Chinese when the system language is Chinese. There are no ads and no third-party SDKs. During active turn-by-turn navigation the screen stays awake; it can sleep again when navigation ends or the app leaves the foreground.
 
 The map canvas is always rendered by Apple MapKit. Search, reverse geocoding, and route planning can switch data providers from the avatar button in the top-right corner:
 

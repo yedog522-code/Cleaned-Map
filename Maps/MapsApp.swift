@@ -12,7 +12,7 @@ struct MapsApp: App {
     var body: some Scene {
         WindowGroup {
             MapWindow()
-                .environment(\.locale, Locale(identifier: "zh_CN"))
+                .environment(\.locale, L10n.locale)
         }
     }
 
@@ -27,7 +27,7 @@ struct MapsApp: App {
                     RootView(session: session)
                         .onAppear { MapsApp.launch.notice("Map view appeared") }
                 } else {
-                    ProgressView("正在打开地图…")
+                    ProgressView(L10n.openingMap)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(Color(uiColor: .systemGroupedBackground))
                 }

@@ -39,7 +39,7 @@ extension MapSession {
         }
         guard let current = locationService.coordinate else {
             locationService.requestFreshFix()
-            bannerMessage = "正在获取当前位置…"
+            bannerMessage = L10n.fetchingLocation
             return
         }
         cancelHeadingCamera()
@@ -59,7 +59,7 @@ extension MapSession {
               overviewRoutes.contains(where: { $0.id == index }) else { return }
         guard let current = locationService.freshCoordinate else {
             locationService.requestFreshFix()
-            bannerMessage = "定位更新后请重新选择路线。"
+            bannerMessage = L10n.reselectRouteAfterFix
             return
         }
         let candidate = overviewEngines[index] ?? NavigationEngine(route: routes[index])
@@ -67,7 +67,7 @@ extension MapSession {
         guard canJoin(match) else {
             rebuildOverview(at: current)
             requestAlternativesIfNeeded(at: current)
-            bannerMessage = "已驶过分岔口，正在检查可用路线。"
+            bannerMessage = L10n.passedForkCheckingRoutes
             return
         }
         withAnimation(.easeInOut(duration: 0.35)) {

@@ -49,7 +49,7 @@ struct RootView: View {
                             .mapsChromeBackground(Circle(), style: session.settings.uiStyle)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("回到当前位置")
+                    .accessibilityLabel(L10n.returnToCurrentLocation)
                     .padding(.trailing, 16)
                     .padding(.bottom, max(session.mapBottomInset - proxy.safeAreaInsets.bottom, 0) + 12)
                 }
@@ -176,7 +176,7 @@ struct RootView: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: session.settings.dataSource.symbolName)
-                Text(session.settings.dataSource == .appleMapKit ? "MapKit" : "高德")
+                Text(session.settings.dataSource == .appleMapKit ? "MapKit" : L10n.amapShort)
                     .font(.caption.weight(.semibold))
             }
             .padding(.horizontal, 10)
@@ -184,7 +184,7 @@ struct RootView: View {
             .mapsChromeBackground(Capsule(), style: session.settings.uiStyle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("当前地图来源 \(session.settings.dataSource.title)")
+        .accessibilityLabel(L10n.currentMapSource(session.settings.dataSource.title))
     }
 }
 

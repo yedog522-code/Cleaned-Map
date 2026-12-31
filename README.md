@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-Apple Maps 风格的原生 iOS 地图应用（v1 基线）。使用 Swift、SwiftUI、MapKit 与 Core Location，界面为简体中文，无广告、无第三方 SDK。
+Apple Maps 风格的原生 iOS 地图应用（v1 基线）。使用 Swift、SwiftUI、MapKit 与 Core Location。界面跟随系统语言：系统为英文时显示英文，系统为中文时保持简体中文。无广告、无第三方 SDK。正在进行逐步导航时屏幕保持常亮；结束导航或应用离开前台后恢复自动锁定。
 
 地图画布始终由 Apple MapKit 绘制。搜索、逆地理编码和路线规划可通过右上角头像切换数据源：
 

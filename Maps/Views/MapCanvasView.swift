@@ -195,7 +195,7 @@ private struct MapDrawnOverlays: MapContent, Equatable {
 
     var body: some MapContent {
         if identity.isNavigationOverview, let start = identity.tripStart {
-            Marker("起点", systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
+            Marker(L10n.startMarker, systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
         }
         ForEach(session.searchResults) { place in
             Marker(place.name, coordinate: place.coordinate)
@@ -240,7 +240,7 @@ private struct NavigationHeadingArrowView: View {
             headingDegrees: rotation,
             pitchDegrees: session.mapCameraPitch
         )
-        .accessibilityLabel("当前位置朝向")
+        .accessibilityLabel(L10n.currentHeading)
     }
 }
 

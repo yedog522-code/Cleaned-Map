@@ -69,8 +69,8 @@ final class MapSession {
     internal(set) var isRerouting = false
     internal(set) var rerouteUnavailable = false
     var rerouteStatus: String? {
-        if isRerouting { return "正在重新规划…" }
-        if rerouteUnavailable { return "暂时无法重新规划" }
+        if isRerouting { return L10n.rerouting }
+        if rerouteUnavailable { return L10n.rerouteUnavailable }
         return nil
     }
     internal(set) var motionHeading: CLLocationDirection?
@@ -257,6 +257,7 @@ final class MapSession {
     func setBackgrounded(_ backgrounded: Bool) {
         guard backgrounded != locationService.isBackgrounded else { return }
         locationService.setBackgrounded(backgrounded)
+        refreshScreenWake()
         if backgrounded {
             cancelHeadingCamera()
             cancelAutoReturn()
@@ -295,10 +296,10 @@ final class MapSession {
 
     func handleFixFailure() {
         if routeAwaitingFix, panel == .directions {
-            routeError = "暂时无法获取当前位置，请检查定位信号后重试。定位恢复后将自动规划路线。"
+            routeError = L10n.locationUnavailableThenAutoRoute
         }
         if pendingRecenter || pendingFrequentCurrentLocation {
-            bannerMessage = "暂时无法获取当前位置，请检查定位信号后重试。"
+            bannerMessage = L10n.locationUnavailableRetry
             pendingRecenter = false
             pendingFrequentCurrentLocation = false
             followMode = .none
@@ -327,7 +328,7 @@ final class MapSession {
             (panel == .directions && (transportMode == .transit || isPlanningRoute || routeError != nil)) {
             refreshProvider()
         }
-        bannerMessage = settings.hasAMapKey ? "高德 Key 已保存到本机" : "已清除高德 Key"
+        bannerMessage = settings.hasAMapKey ? L10n.amapKeySaved : L10n.amapKeyCleared
     }
 
     func setDataSource(_ source: MapDataSource) {
@@ -336,7 +337,7 @@ final class MapSession {
         if source == .amap && !settings.isRestoringAMapKey && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
         } else {
-            bannerMessage = "已切换到\(source.title)"
+            bannerMessage = L10n.switchedTo(source.title)
         }
     }
 
@@ -344,7 +345,7 @@ final class MapSession {
         guard let coordinate = locationService.coordinate else {
             guard !locationService.isAuthorized else { return }
             if pendingRecenter || pendingFrequentCurrentLocation || panel == .navigation {
-                bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
+                bannerMessage = L10n.locationDeniedAllowInSettings
             }
             pendingRecenter = false
             pendingFrequentCurrentLocation = false
@@ -425,7 +426,7 @@ final class MapSession {
         if locationService.isDenied {
             pendingRecenter = false
             followMode = .none
-            bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
+            bannerMessage = L10n.locationDeniedAllowInSettings
             return
         }
         if detent == .large { detent = .medium }
@@ -434,7 +435,7 @@ final class MapSession {
             pendingRecenter = true
             followMode = .follow
             bannerMessage = locationService.authorization == .notDetermined
-                ? "请允许地图使用位置，以便显示当前位置。" : "正在获取当前位置…"
+                ? L10n.allowLocationToShowPosition : L10n.fetchingLocation
             return
         }
         didApplyInitialLocation = true
@@ -451,7 +452,7 @@ final class MapSession {
             dismissKeyboard()
             if locationService.isDenied {
                 followMode = .none
-                bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
+                bannerMessage = L10n.locationDeniedAllowInSettings
                 return
             }
             resumeNavigationFollow(animation: 0.65)
@@ -757,6 +758,7 @@ final class MapSession {
         applyNavigationCamera(refreshZoom: true, initial: true)
         startNavigationLiveActivity()
         refreshDrivingETA()
+        refreshScreenWake()
     }
 
     func endNavigation() {
@@ -806,6 +808,17 @@ final class MapSession {
         lastLiveActivityState = nil
         NavigationLiveActivityManager.shared.end()
         locationService.setNavigating(false)
+        ScreenWakeController.shared.update(
+            isNavigating: false,
+            isBackgrounded: locationService.isBackgrounded
+        )
+    }
+
+    func refreshScreenWake() {
+        ScreenWakeController.shared.update(
+            isNavigating: panel == .navigation,
+            isBackgrounded: locationService.isBackgrounded
+        )
     }
 
     func distanceText(for place: Place) -> String? {
@@ -1075,7 +1088,7 @@ final class MapSession {
         let state = currentLiveActivityState()
         lastLiveActivityState = state
         NavigationLiveActivityManager.shared.start(
-            destinationName: selectedPlace?.name ?? "目的地",
+            destinationName: selectedPlace?.name ?? L10n.destination,
             transportModeTitle: transportMode.title,
             state: state
         )
@@ -1094,7 +1107,7 @@ final class MapSession {
         ) else { return }
         lastLiveActivityState = state
         manager.update(
-            destinationName: selectedPlace?.name ?? "目的地",
+            destinationName: selectedPlace?.name ?? L10n.destination,
             transportModeTitle: transportMode.title,
             state: state,
             force: force
@@ -1106,14 +1119,14 @@ final class MapSession {
         if let rerouteStatus, !arrived {
             // Never present a stale turn or a misleading "0 m" during a detour.
             return NavigationActivityAttributes.ContentState(
-                maneuverInstruction: "偏离路线，\(rerouteStatus)",
+                maneuverInstruction: L10n.offRouteStatus(rerouteStatus),
                 maneuverSymbolName: "arrow.triangle.turn.up.right.diamond",
                 distanceToManeuverMeters: -1, remainingTimeSeconds: -1,
                 remainingDistanceMeters: -1, etaText: "—", hasArrived: false
             )
         }
         return NavigationLiveActivityFormatting.contentState(
-            instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
+            instruction: currentNavigationStep?.instruction ?? L10n.continueOnRoute,
             symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
             distanceToManeuverMeters: navigationProgress?.nextTurnMeters
                 ?? currentNavigationStep?.distanceMeters

@@ -20,13 +20,13 @@ enum NavigationLiveActivityFormatting {
     static func compactDistance(_ meters: Double) -> String {
         guard meters.isFinite, meters >= 0, meters < Double(Int.max) else { return "—" }
         if meters < 1000 {
-            return "\(Int(meters.rounded()))米"
+            return L10n.compactMeters(Int(meters.rounded()))
         }
         let km = meters / 1000
         if km < 10 {
-            return String(format: "%.1f公里", km)
+            return L10n.compactKilometers(String(format: "%.1f", km))
         }
-        return "\(Int(km.rounded()))公里"
+        return L10n.compactKilometers("\(Int(km.rounded()))")
     }
 
     static func remainingTime(_ seconds: Double) -> String {
@@ -34,28 +34,24 @@ enum NavigationLiveActivityFormatting {
         let hours = total / 3600
         let minutes = (total % 3600) / 60
         if hours > 0 && minutes > 0 {
-            return "\(hours)小时\(minutes)分钟"
+            return L10n.compactHoursAndMinutes(hours, minutes)
         }
         if hours > 0 {
-            return "\(hours)小时"
+            return L10n.compactHours(hours)
         }
         if minutes > 0 {
-            return "\(minutes)分钟"
+            return L10n.compactMinutes(minutes)
         }
-        return "不到1分钟"
+        return L10n.compactLessThanOneMinute
     }
-
-    private static let clockFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = .autoupdatingCurrent
-        formatter.dateFormat = "HH:mm"
-        return formatter
-    }()
 
     static func etaClock(_ seconds: Double, now: Date = Date()) -> String {
         guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "—" }
-        return clockFormatter.string(from: now.addingTimeInterval(seconds))
+        let formatter = DateFormatter()
+        formatter.locale = L10n.locale
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: now.addingTimeInterval(seconds))
     }
 
     static func contentState(
@@ -68,7 +64,7 @@ enum NavigationLiveActivityFormatting {
         now: Date = Date()
     ) -> NavigationActivityAttributes.ContentState {
         NavigationActivityAttributes.ContentState(
-            maneuverInstruction: hasArrived ? "到达目的地" : instruction,
+            maneuverInstruction: hasArrived ? L10n.arrivedAtDestination : instruction,
             maneuverSymbolName: hasArrived ? "flag.checkered" : symbolName,
             distanceToManeuverMeters: hasArrived ? 0 : distanceToManeuverMeters,
             remainingTimeSeconds: hasArrived ? 0 : remainingTimeSeconds,

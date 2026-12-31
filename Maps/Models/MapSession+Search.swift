@@ -230,7 +230,12 @@ extension MapSession {
         searchResults = []
         _ = assignmentGeneration.bump()
         frequentAssignment = target
-        pendingCustomFrequentTitle = target.title == "常用地点" ? pendingCustomFrequentTitle : target.title
+        switch target {
+        case .customNew, .custom:
+            break
+        case .slot:
+            pendingCustomFrequentTitle = target.title
+        }
         panel = .search
         detent = .large
         searchText = ""
@@ -255,26 +260,26 @@ extension MapSession {
         guard let coordinate = locationService.freshCoordinate else {
             cancelSearchWork()
             if locationService.isDenied {
-                bannerMessage = "定位权限未开启，无法使用当前位置。"
+                bannerMessage = L10n.locationDeniedCannotUseCurrent
             } else {
                 pendingFrequentCurrentLocation = true
                 locationService.requestFreshFix()
-                bannerMessage = "正在获取当前位置…"
+                bannerMessage = L10n.fetchingLocation
             }
             return
         }
         pendingFrequentCurrentLocation = false
-        reverseGeocode(coordinate, fallbackName: "当前位置", assignmentToken: assignmentGeneration.value)
+        reverseGeocode(coordinate, fallbackName: L10n.currentLocation, assignmentToken: assignmentGeneration.value)
     }
 
     func assignFrequentUsingMapCenter() {
         guard frequentAssignment != nil else { return }
         let coordinate = visibleRegion.center
         guard CLLocationCoordinate2DIsValid(coordinate) else {
-            bannerMessage = "暂时无法读取地图中心，请移动地图后重试。"
+            bannerMessage = L10n.cannotReadMapCenter
             return
         }
-        reverseGeocode(coordinate, fallbackName: "地图中心", assignmentToken: assignmentGeneration.value)
+        reverseGeocode(coordinate, fallbackName: L10n.mapCenter, assignmentToken: assignmentGeneration.value)
     }
 
     func openFrequentPlace(_ place: Place) {
@@ -286,15 +291,15 @@ extension MapSession {
         switch target {
         case .slot(let slot):
             library.setPlace(place, for: slot)
-            bannerMessage = "已将\(slot.title)设为\(place.name)"
+            bannerMessage = L10n.assignedSlot(slot.title, place: place.name)
         case .customNew:
             let title = pendingCustomFrequentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             library.addCustomFrequent(title: title.isEmpty ? place.name : title, place: place)
-            bannerMessage = "已添加常用地点"
+            bannerMessage = L10n.addedFrequentPlace
         case .custom(let id):
             let title = pendingCustomFrequentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             library.updateCustomFrequent(id: id, title: title.isEmpty ? nil : title, place: place)
-            bannerMessage = "已更新常用地点"
+            bannerMessage = L10n.updatedFrequentPlace
         }
         frequentAssignment = nil
         pendingCustomFrequentTitle = ""
@@ -315,7 +320,7 @@ extension MapSession {
 
     func selectPlaceFromMapTap(_ coordinate: CLLocationCoordinate2D) {
         guard CLLocationCoordinate2DIsValid(coordinate) else { return }
-        reverseGeocode(coordinate, fallbackName: "地图选点", assignmentToken: frequentAssignment == nil ? nil : assignmentGeneration.value)
+        reverseGeocode(coordinate, fallbackName: L10n.droppedPin, assignmentToken: frequentAssignment == nil ? nil : assignmentGeneration.value)
     }
 
     func reverseGeocode(

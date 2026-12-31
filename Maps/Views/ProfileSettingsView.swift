@@ -24,13 +24,13 @@ struct ProfileSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("界面风格")
+                    Text(L10n.uiStyle)
                 } footer: {
-                    Text("切换后立即生效。较早的系统使用自定义玻璃效果。")
+                    Text(L10n.uiStyleFooter)
                 }
 
                 Section {
-                    Picker("导航视角", selection: Binding(
+                    Picker(L10n.navigationPerspective, selection: Binding(
                         get: { session.navigationPerspective },
                         set: { session.setNavigationPerspective($0) }
                     )) {
@@ -40,9 +40,9 @@ struct ProfileSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                 } header: {
-                    Text("导航视角")
+                    Text(L10n.navigationPerspective)
                 } footer: {
-                    Text("打开地图时使用 2D。开始导航时切换到所选视角。")
+                    Text(L10n.navigationPerspectiveFooter)
                 }
 
                 Section {
@@ -55,9 +55,9 @@ struct ProfileSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("地图数据源")
+                    Text(L10n.mapDataSource)
                 } footer: {
-                    Text("底图始终由 Apple MapKit 绘制。数据源用于搜索、地址解析和路线规划。")
+                    Text(L10n.mapDataSourceFooter)
                 }
 
                 Section {
@@ -69,54 +69,54 @@ struct ProfileSettingsView: View {
                     }
 
                     if revealKey {
-                        TextField("粘贴高德 Web 服务 API Key", text: $draftKey)
+                        TextField(L10n.pasteAMapKey, text: $draftKey)
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
                     } else {
-                        SecureField("粘贴高德 Web 服务 API Key", text: $draftKey)
+                        SecureField(L10n.pasteAMapKey, text: $draftKey)
                             .textInputAutocapitalization(.never)
                             .disableAutocorrection(true)
                     }
 
-                    Toggle("显示 Key", isOn: $revealKey)
+                    Toggle(L10n.showKey, isOn: $revealKey)
 
-                    Button("保存 Key") {
+                    Button(L10n.saveKey) {
                         session.setAMapKey(draftKey)
                     }
 
                     if session.settings.hasAMapKey {
-                        Button("清除 Key", role: .destructive) {
+                        Button(L10n.clearKey, role: .destructive) {
                             draftKey = ""
                             session.setAMapKey("")
                         }
                     }
                 } header: {
-                    Text("高德 Web 服务 API Key")
+                    Text(L10n.amapWebKeyHeader)
                 } footer: {
-                    Text("Key 保存在本机钥匙串中。也可在 AMapConfig.webServiceAPIKey 常量中填写。请在高德开放平台创建「Web服务」类型 Key。未填写时，Apple 原生 MapKit 仍可完整使用。")
+                    Text(L10n.amapKeyFooter)
                 }
 
                 Section {
-                    Link("申请高德 Key", destination: AMapConfig.applyKeyURL)
-                    Link("Web 服务 API 文档", destination: AMapConfig.webServiceDocsURL)
-                    LabeledContent("iOS SDK Key 预留") {
-                        Text(AMapConfig.iosSDKAPIKey.isEmpty ? "未配置" : "已配置")
+                    Link(L10n.applyAMapKey, destination: AMapConfig.applyKeyURL)
+                    Link(L10n.webServiceAPIDocs, destination: AMapConfig.webServiceDocsURL)
+                    LabeledContent(L10n.iosSDKKeyReserved) {
+                        Text(AMapConfig.iosSDKAPIKey.isEmpty ? L10n.notConfigured : L10n.configured)
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("高德接入说明")
+                    Text(L10n.amapIntegration)
                 } footer: {
-                    Text("后续如接入高德 iOS SDK，可使用 AMapConfig.iosSDKAPIKey。当前版本仅使用 Web 服务，不依赖第三方 SDK。")
+                    Text(L10n.amapIntegrationFooter)
                 }
             }
             .listStyle(.insetGrouped)
             .contentMargins(.top, 12, for: .scrollContent)
-            .navigationTitle("设置")
+            .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(session.settings.uiStyle.isLiquidGlass ? .hidden : .automatic)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(L10n.done) { dismiss() }
                 }
             }
             .task {
@@ -198,10 +198,10 @@ struct SettingsAppHeader: View {
 
     private var title: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("地图")
+            Text(L10n.appName)
                 .font(.title3.weight(.semibold))
             if let version {
-                Text(build?.hasLocalChanges == true ? "版本 \(version) · 含本地修改" : "版本 \(version)")
+                Text(build?.hasLocalChanges == true ? L10n.versionWithLocalChanges(version) : L10n.version(version))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -224,9 +224,9 @@ struct SettingsAppHeader: View {
             .padding(.vertical, 6)
             .background(.quaternary, in: Capsule())
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("Git 版本 \(build.revision.map(String.init).joined(separator: " "))")
+            .accessibilityLabel(L10n.gitRevision(build.revision.map(String.init).joined(separator: " ")))
         } else {
-            Text("本地构建")
+            Text(L10n.localBuild)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
