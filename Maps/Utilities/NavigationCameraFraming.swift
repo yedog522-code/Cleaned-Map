@@ -172,7 +172,8 @@ struct NavigationAutoZoom {
             distance = Self.interpolate(meters, [(15, 250), (60, 350), (180, 500), (400, 600)])
         } else {
             // An unavailable speed or a red light should not change the last usable scale.
-            guard fix.speed.isFinite, (0...70).contains(fix.speed), fix.speedAccuracy <= 10 else { return nil }
+            guard fix.speed.isFinite, (0...70).contains(fix.speed),
+                  DrivingHeading.isReliableAccuracy(fix.speedAccuracy, maximum: 10) else { return nil }
             if fix.speed < 1, sampleTime != nil { return nil }
             let elapsed = sampleTime.map { time.timeIntervalSince($0) } ?? 0
             let filtered: Double

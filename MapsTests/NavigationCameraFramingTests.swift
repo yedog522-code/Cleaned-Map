@@ -13,7 +13,8 @@ final class NavigationCameraFramingTests: XCTestCase {
 
     private func zoomFix(_ kmh: Double, at seconds: Double = 0, accuracy: Double = 8) -> CLLocation {
         CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 8,
-                   course: 0, speed: kmh / 3.6, timestamp: Date(timeIntervalSince1970: seconds))
+                   course: 0, courseAccuracy: 8, speed: kmh / 3.6, speedAccuracy: 1,
+                   timestamp: Date(timeIntervalSince1970: seconds))
     }
 
     private func progress(_ meters: Double, step: Int = 0) -> NavigationProgress {
@@ -53,6 +54,28 @@ final class NavigationCameraFramingTests: XCTestCase {
             let target = policy.target(mode: .driving, fix: zoomFix(kmh), progress: progress(meters), current: 3500)
             XCTAssertEqual(target ?? 0, expected, accuracy: 0.1)
         }
+    }
+
+    func testAutoZoomRejectsNegativeSpeedAccuracyAndAcceptsValidAccuracy() {
+        var rejected = NavigationAutoZoom()
+        var accepted = NavigationAutoZoom()
+        let far = progress(2000)
+        let invalid = CLLocation(
+            coordinate: hangzhou, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8,
+            course: 0, courseAccuracy: 8, speed: 100 / 3.6, speedAccuracy: -1,
+            timestamp: Date(timeIntervalSince1970: 0)
+        )
+        XCTAssertNil(rejected.target(mode: .driving, fix: invalid, progress: far, current: 900))
+        XCTAssertEqual(accepted.target(mode: .driving, fix: zoomFix(100), progress: far, current: 900), 2200)
+        let stillInvalid = CLLocation(
+            coordinate: hangzhou, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8,
+            course: 0, courseAccuracy: 8, speed: 80 / 3.6, speedAccuracy: -1,
+            timestamp: Date(timeIntervalSince1970: 1)
+        )
+        XCTAssertNil(accepted.target(mode: .driving, fix: stillInvalid, progress: far, current: 2200))
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(-1, maximum: 10))
+        XCTAssertTrue(DrivingHeading.isReliableAccuracy(10, maximum: 10))
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(10.1, maximum: 10))
     }
 
     func testAutoZoomIgnoresSmallSpeedChangesStopsAndPoorFixes() {

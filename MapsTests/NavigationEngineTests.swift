@@ -240,6 +240,29 @@ final class NavigationEngineTests: XCTestCase {
         }
     }
 
+    func testEquatorialBlockFilterKeepsASegmentInsideTheTrueLatitudeCutoff() {
+        var route = sampleRoute(usingGCJ: false)
+        let points = (0...130).map { index in
+            GeoPoint(latitude: 0, longitude: Double(index) * 0.00018)
+        }
+        route.coordinates = points
+        route.steps = []
+        let engine = NavigationEngine(route: route)
+        // Block size is 64, so index 64 starts the second block. Stay just
+        // inside a 50 m cutoff using the equatorial metres-per-degree minimum.
+        let anchor = points[64]
+        let offsetMeters = 49.9
+        let user = CLLocationCoordinate2D(
+            latitude: offsetMeters / 110_574.0,
+            longitude: anchor.longitude
+        )
+        let result = engine.progress(from: user, previousStepIndex: 0)
+        XCTAssertEqual(result.distanceOffRouteMeters ?? -1, offsetMeters, accuracy: 1.5)
+        XCTAssertTrue((63...65).contains(result.segmentIndex))
+        XCTAssertFalse(result.hasArrived)
+        XCTAssertGreaterThan(result.remainingDistanceMeters, 100)
+    }
+
     func testSelectedRouteStrokeStaysOpaqueWithUnchangedWidth() {
         XCTAssertEqual(RouteOverlayStyle.selectedLineWidth, 7)
         XCTAssertEqual(RouteOverlayStyle.selectedOpacity, 1)

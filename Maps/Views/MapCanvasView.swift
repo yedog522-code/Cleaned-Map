@@ -137,7 +137,11 @@ struct MapCanvasView: View {
             value = true
         }, isEnabled: session.panel == .navigation)
         .onChange(of: [dragging, pinching, rotating]) { _, states in
-            session.mapGestureChanged(active: states.contains(true), panned: dragging)
+            session.mapGestureChanged(
+                active: states.contains(true),
+                panned: dragging,
+                pinched: pinching
+            )
         }
     }
 }
