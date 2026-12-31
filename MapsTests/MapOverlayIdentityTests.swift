@@ -17,6 +17,96 @@ final class MapOverlayIdentityTests: XCTestCase {
         XCTAssertNotEqual(original, RouteOverlayKey(route))
     }
 
+    func testRouteOverlayKeyDetectsInteriorGeometryAndTrafficStatusChanges() {
+        var route = sampleRoute()
+        route.coordinates = [
+            GeoPoint(latitude: 30.2741, longitude: 120.1551),
+            GeoPoint(latitude: 30.2760, longitude: 120.1551),
+            GeoPoint(latitude: 30.2780, longitude: 120.1551)
+        ]
+        route.trafficSections = [
+            TrafficSection(
+                id: 0,
+                status: .clear,
+                coordinates: [
+                    GeoPoint(latitude: 30.2741, longitude: 120.1551),
+                    GeoPoint(latitude: 30.2760, longitude: 120.1551)
+                ]
+            ),
+            TrafficSection(
+                id: 1,
+                status: .slow,
+                coordinates: [
+                    GeoPoint(latitude: 30.2760, longitude: 120.1551),
+                    GeoPoint(latitude: 30.2780, longitude: 120.1551)
+                ]
+            )
+        ]
+        let original = RouteOverlayKey(route)
+
+        route.coordinates[1] = GeoPoint(latitude: 30.2760, longitude: 120.1588)
+        XCTAssertNotEqual(original, RouteOverlayKey(route), "Interior vertices must rebuild the stroke")
+
+        route.coordinates[1] = GeoPoint(latitude: 30.2760, longitude: 120.1551)
+        route.trafficSections[1].status = .congested
+        XCTAssertNotEqual(original, RouteOverlayKey(route), "Traffic color changes must rebuild overlays")
+
+        route.trafficSections[1].status = .slow
+        route.trafficSections[0].coordinates[1] = GeoPoint(latitude: 30.2764, longitude: 120.1551)
+        XCTAssertNotEqual(original, RouteOverlayKey(route), "Interior traffic geometry must rebuild overlays")
+    }
+
+    func testOverviewOverlayKeyDetectsInteriorPointsAndTrafficStatus() {
+        let points = [
+            GeoPoint(latitude: 30.2741, longitude: 120.1551),
+            GeoPoint(latitude: 30.2760, longitude: 120.1551),
+            GeoPoint(latitude: 30.2780, longitude: 120.1551)
+        ]
+        let traffic = [
+            TrafficSection(
+                id: 0,
+                status: .clear,
+                coordinates: [points[0], points[2]]
+            )
+        ]
+        let original = OverviewOverlayKey(
+            NavigationOverviewRoute(
+                id: 0, name: "全览", points: points, trafficSections: traffic, duration: 180, distance: 800
+            )
+        )
+        let bent = OverviewOverlayKey(
+            NavigationOverviewRoute(
+                id: 0,
+                name: "全览",
+                points: [points[0], GeoPoint(latitude: 30.2760, longitude: 120.1590), points[2]],
+                trafficSections: traffic,
+                duration: 180,
+                distance: 800
+            )
+        )
+        XCTAssertNotEqual(original, bent)
+
+        let congested = OverviewOverlayKey(
+            NavigationOverviewRoute(
+                id: 0,
+                name: "全览",
+                points: points,
+                trafficSections: [TrafficSection(id: 0, status: .severe, coordinates: traffic[0].coordinates)],
+                duration: 999,
+                distance: 1_200
+            )
+        )
+        XCTAssertNotEqual(original, congested)
+        XCTAssertEqual(
+            original,
+            OverviewOverlayKey(
+                NavigationOverviewRoute(
+                    id: 0, name: "另一条名称", points: points, trafficSections: traffic, duration: 12, distance: 40
+                )
+            )
+        )
+    }
+
     func testOverlayIdentityStaysEqualWhenOnlyTheCameraMoves() throws {
         let suite = "maps.overlay.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

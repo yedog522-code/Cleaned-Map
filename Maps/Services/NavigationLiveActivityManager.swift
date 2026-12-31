@@ -72,11 +72,27 @@ enum NavigationLiveActivityPolicy {
     }
 }
 
+/// Skip identical payloads only after a Live Activity publisher is actually live.
+/// A failed start or update must not cache the payload and block the next retry.
+enum NavigationLiveActivityPublishPolicy {
+    static func shouldSend(
+        cached: NavigationActivityAttributes.ContentState?,
+        next: NavigationActivityAttributes.ContentState,
+        force: Bool,
+        hasLivePublisher: Bool,
+        startInFlight: Bool
+    ) -> Bool {
+        if force { return true }
+        if cached != next { return true }
+        return !hasLivePublisher && !startInFlight
+    }
+}
+
 /// One publisher per ActivityKit ID. While a write is suspended only the latest fix is needed.
 @MainActor
 final class NavigationActivityUpdates {
     typealias State = NavigationActivityAttributes.ContentState
-    private let publish: @MainActor (State) async -> Void
+    private let publish: @MainActor (State) async -> Bool
     private var lastState: State
     private var lastPublishedAt = Date()
     private var pending: State?
@@ -84,7 +100,7 @@ final class NavigationActivityUpdates {
     private var task: Task<Void, Never>?
     private var deferredUpdate: Task<Void, Never>?
 
-    init(initial: State, publish: @escaping @MainActor (State) async -> Void) {
+    init(initial: State, publish: @escaping @MainActor (State) async -> Bool) {
         lastState = initial
         self.publish = publish
     }
@@ -121,14 +137,27 @@ final class NavigationActivityUpdates {
         }
         // An urgent instruction or arrival supersedes any delayed distance.
         clearDeferredUpdate()
-        lastState = state
-        lastPublishedAt = now
         task = Task { [weak self, publish] in
             guard !Task.isCancelled else { return }
-            await publish(state)
+            let published = await publish(state)
             guard !Task.isCancelled, let self else { return }
+            // Cache only after ActivityKit accepts the write. A failed update
+            // must stay retryable even when the next payload is identical.
+            if published {
+                self.lastState = state
+                self.lastPublishedAt = Date()
+            }
             self.task = nil
-            self.submitPending()
+            if published {
+                self.submitPending()
+            } else if let pending = self.pending, pending != state {
+                // A newer fix arrived while the failed write was in flight.
+                self.submitPending()
+            } else {
+                // Do not spin on the same rejected payload. The next GPS tick retries.
+                self.pending = nil
+                self.forcePending = false
+            }
         }
     }
 
@@ -165,6 +194,7 @@ final class NavigationLiveActivityManager {
     private var lastStartAttempt = Date.distantPast
     private(set) var isRunning = false
     private(set) var startInFlight = false
+    var hasLivePublisher: Bool { updates != nil }
     private var operation = UUID()
 
     #if canImport(ActivityKit)
@@ -321,15 +351,31 @@ final class NavigationLiveActivityManager {
                 return
             }
             activity = requested
-            updates = NavigationActivityUpdates(initial: state) { [requested] next in
-                guard requested.activityState == .active || requested.activityState == .stale else { return }
+            updates = NavigationActivityUpdates(initial: state) { [weak self, requested] next in
+                let alive = requested.activityState == .active || requested.activityState == .stale
+                guard alive else {
+                    self?.dropDeadActivity(requested)
+                    return false
+                }
                 await requested.update(ActivityContent(state: next, staleDate: NavigationLiveActivityPolicy.staleDate()))
+                let stillAlive = requested.activityState == .active || requested.activityState == .stale
+                if !stillAlive { self?.dropDeadActivity(requested) }
+                return stillAlive
             }
         } catch {
             if operation == token {
                 activity = nil
+                updates = nil
             }
         }
+    }
+
+    @available(iOS 16.2, *)
+    private func dropDeadActivity(_ requested: Activity<NavigationActivityAttributes>) {
+        guard activity?.id == requested.id else { return }
+        activity = nil
+        updates?.cancel()
+        updates = nil
     }
 
     @available(iOS 16.2, *)

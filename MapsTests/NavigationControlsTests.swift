@@ -482,6 +482,34 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.cameraPosition.camera?.distance, 250)
     }
 
+    func testThreeDRotationDoesNotDisableAutoZoomWhilePinchStillDoes() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.threeD)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var rotated = try XCTUnwrap(session.cameraPosition.camera)
+        rotated.heading = (rotated.heading + 35).truncatingRemainder(dividingBy: 360)
+        rotated.distance *= 1.12
+        rotated.pitch = NavigationCameraFraming.threeDPitch
+        session.mapGestureChanged(active: true, panned: false, pinched: false, rotated: true)
+        session.updateMapCamera(rotated, positionedByUser: true)
+        session.finishMapCameraChange(rotated, positionedByUser: true)
+        session.mapGestureChanged(active: false, panned: false, pinched: false, rotated: false)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.followMode, .none)
+
+        session.returnToCurrentLocation()
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var zoom = try XCTUnwrap(session.cameraPosition.camera)
+        zoom.distance = 1_700
+        session.mapGestureChanged(active: true, panned: false, pinched: true, rotated: false)
+        session.updateMapCamera(zoom, positionedByUser: true)
+        session.finishMapCameraChange(zoom, positionedByUser: true)
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        session.mapGestureChanged(active: false, panned: false, pinched: false, rotated: false)
+        XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
+    }
+
     func testThreeDPanDoesNotDisableAutoZoomWhilePinchStillDoes() async throws {
         let session = try await navigatingSession(mode: .driving)
         defer { session.endNavigation() }
@@ -958,6 +986,38 @@ final class NavigationControlsTests: XCTestCase {
         let costly = headingRoute("costly", from: origin, bearing: 5, meters: 2_400, seconds: 520)
         XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn, costly], heading: 0), 0)
         XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn], heading: 0), 0)
+    }
+
+    func testReroutePenaltyKeepsValidMetricWhenTheOtherIsZeroOrDegenerate() {
+        let origin = hangzhou
+        let baseline = headingRoute("uturn", from: origin, bearing: 180, meters: 900, seconds: 240)
+        var longDistance = headingRoute("forward-long", from: origin, bearing: 0, meters: 2_400, seconds: 0)
+        XCTAssertTrue(RerouteCandidateSelection.isUnreasonablePenalty(longDistance, comparedTo: baseline))
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [baseline, longDistance], heading: 0), 0)
+
+        var longDuration = headingRoute("forward-slow", from: origin, bearing: 0, meters: 980, seconds: 520)
+        longDuration.distanceMeters = 0
+        XCTAssertTrue(RerouteCandidateSelection.isUnreasonablePenalty(longDuration, comparedTo: baseline))
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [baseline, longDuration], heading: 0), 0)
+
+        var reasonable = headingRoute("forward", from: origin, bearing: 0, meters: 980, seconds: 255)
+        XCTAssertFalse(RerouteCandidateSelection.isUnreasonablePenalty(reasonable, comparedTo: baseline))
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [baseline, reasonable], heading: 0), 1)
+
+        longDistance.durationSeconds = .nan
+        XCTAssertTrue(RerouteCandidateSelection.isUnreasonablePenalty(longDistance, comparedTo: baseline))
+        longDuration.distanceMeters = .infinity
+        XCTAssertTrue(RerouteCandidateSelection.isUnreasonablePenalty(longDuration, comparedTo: baseline))
+        reasonable.durationSeconds = -10
+        XCTAssertTrue(RerouteCandidateSelection.isUnreasonablePenalty(reasonable, comparedTo: baseline))
+
+        var zeroBaseline = baseline
+        zeroBaseline.durationSeconds = 0
+        let stillLong = headingRoute("forward-long", from: origin, bearing: 0, meters: 2_400, seconds: 250)
+        XCTAssertTrue(
+            RerouteCandidateSelection.isUnreasonablePenalty(stillLong, comparedTo: zeroBaseline),
+            "A zero baseline duration must not skip the distance penalty"
+        )
     }
 
     func testOffRouteRerouteUsesForwardCandidateWhenHeadingIsReliable() async throws {

@@ -8,7 +8,7 @@ final class NavigationLiveActivityTests: XCTestCase {
         var next = first
         next.remainingTimeSeconds = 188
         var published: [NavigationActivityAttributes.ContentState] = []
-        let updates = NavigationActivityUpdates(initial: first) { published.append($0) }
+        let updates = NavigationActivityUpdates(initial: first) { published.append($0); return true }
         updates.submit(next, force: true)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(published, [next])
@@ -29,9 +29,12 @@ final class NavigationLiveActivityTests: XCTestCase {
         for value in [Double.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
             XCTAssertEqual(MapsFormatters.distance(value), "—")
             XCTAssertEqual(MapsFormatters.duration(value), "—")
+            XCTAssertEqual(MapsFormatters.etaClock(value), "—")
             XCTAssertEqual(NavigationLiveActivityFormatting.compactDistance(value), "—")
             XCTAssertEqual(NavigationLiveActivityFormatting.remainingTime(value), "—")
+            XCTAssertEqual(NavigationLiveActivityFormatting.etaClock(value), "—")
         }
+        XCTAssertEqual(MapsFormatters.etaClock(-12), "—")
     }
 
     func testContentStateUsesArrivalCopy() {
@@ -132,6 +135,7 @@ final class NavigationLiveActivityTests: XCTestCase {
                     await withCheckedContinuation { suspended = $0 }
                     finished = true
                 }
+                return true
             }
             updates.submit(sampleState(instruction: "左转", distance: 80, remaining: 200, time: 60))
             for _ in 0..<100 where suspended == nil { try await Task.sleep(for: .milliseconds(5)) }
@@ -157,10 +161,10 @@ final class NavigationLiveActivityTests: XCTestCase {
         let turn = sampleState(instruction: "右转", distance: 20, remaining: 620, time: 120)
         var sent: [NavigationActivityUpdates.State] = []
         var urgent: [NavigationActivityUpdates.State] = []
-        let updates = NavigationActivityUpdates(initial: initial) { sent.append($0) }
-        let turning = NavigationActivityUpdates(initial: initial) { urgent.append($0) }
-        let stopped = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published after end") }
-        let reverted = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published obsolete GPS jump") }
+        let updates = NavigationActivityUpdates(initial: initial) { sent.append($0); return true }
+        let turning = NavigationActivityUpdates(initial: initial) { urgent.append($0); return true }
+        let stopped = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published after end"); return false }
+        let reverted = NavigationActivityUpdates(initial: initial) { _ in XCTFail("Published obsolete GPS jump"); return false }
         for publisher in [updates, turning, stopped, reverted] {
             publisher.submit(older)
             publisher.submit(latest)
@@ -175,6 +179,47 @@ final class NavigationLiveActivityTests: XCTestCase {
         XCTAssertEqual(sent, [latest])
         XCTAssertEqual(urgent, [turn])
         withExtendedLifetime([updates, turning, stopped, reverted]) {}
+    }
+
+    func testFailedPublishDoesNotSuppressRetryOfTheSamePayload() async throws {
+        let initial = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+        let next = sampleState(instruction: "右转", distance: 40, remaining: 760, time: 170)
+        var attempts = 0
+        let updates = NavigationActivityUpdates(initial: initial) { _ in
+            attempts += 1
+            return attempts > 1
+        }
+        updates.submit(next, force: true)
+        for _ in 0..<100 where attempts < 1 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(attempts, 1)
+        updates.submit(next, force: true)
+        for _ in 0..<100 where attempts < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(attempts, 2)
+        updates.cancel()
+    }
+
+    func testIdenticalPayloadRetriesWhenLiveActivityNeverStarted() {
+        let state = sampleState(instruction: "直行", distance: 200, remaining: 800, time: 180)
+        XCTAssertFalse(
+            NavigationLiveActivityPublishPolicy.shouldSend(
+                cached: state, next: state, force: false, hasLivePublisher: true, startInFlight: false
+            )
+        )
+        XCTAssertFalse(
+            NavigationLiveActivityPublishPolicy.shouldSend(
+                cached: state, next: state, force: false, hasLivePublisher: false, startInFlight: true
+            )
+        )
+        XCTAssertTrue(
+            NavigationLiveActivityPublishPolicy.shouldSend(
+                cached: state, next: state, force: false, hasLivePublisher: false, startInFlight: false
+            )
+        )
+        XCTAssertTrue(
+            NavigationLiveActivityPublishPolicy.shouldSend(
+                cached: state, next: state, force: true, hasLivePublisher: true, startInFlight: false
+            )
+        )
     }
 
     func testFirstStateAlwaysPublishes() {

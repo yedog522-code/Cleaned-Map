@@ -31,7 +31,7 @@ enum MapsFormatters {
     }
 
     static func etaClock(_ seconds: TimeInterval) -> String {
-        clock(Date().addingTimeInterval(seconds))
+        NavigationLiveActivityFormatting.etaClock(seconds)
     }
 
     static func clock(_ date: Date) -> String {
