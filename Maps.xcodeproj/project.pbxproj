@@ -65,6 +65,13 @@
 		C1A71E10B2C34D5E6F708108 /* NavigationLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A71E10B2C34D5E6F708109 /* NavigationLiveActivityWidget.swift */; };
 		C1A71E10B2C34D5E6F70810A /* MapsWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C1A71E10B2C34D5E6F70810B /* MapsWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C1A71E10B2C34D5E6F70810C /* NavigationLiveActivityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A71E10B2C34D5E6F70810D /* NavigationLiveActivityTests.swift */; };
+		A11L10N0000000000000002 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11L10N0000000000000001 /* L10n.swift */; };
+		A11L10N0000000000000003 /* L10n.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11L10N0000000000000001 /* L10n.swift */; };
+		A11WAKE0000000000000002 /* ScreenWakeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11WAKE0000000000000001 /* ScreenWakeController.swift */; };
+		A11TEST0000000000000002 /* LocalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11TEST0000000000000001 /* LocalizationTests.swift */; };
+		A11TEST0000000000000004 /* ScreenWakeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11TEST0000000000000003 /* ScreenWakeTests.swift */; };
+		A11INFO0000000000000007 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A11INFO0000000000000001 /* InfoPlist.strings */; };
+		A11INFO0000000000000008 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A11INFO0000000000000004 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -159,6 +166,14 @@
 		C1A71E10B2C34D5E6F708110 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C1A71E10B2C34D5E6F70810B /* MapsWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MapsWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C1A71E10B2C34D5E6F70810D /* NavigationLiveActivityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationLiveActivityTests.swift; sourceTree = "<group>"; };
+		A11L10N0000000000000001 /* L10n.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = L10n.swift; sourceTree = "<group>"; };
+		A11WAKE0000000000000001 /* ScreenWakeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenWakeController.swift; sourceTree = "<group>"; };
+		A11TEST0000000000000001 /* LocalizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizationTests.swift; sourceTree = "<group>"; };
+		A11TEST0000000000000003 /* ScreenWakeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenWakeTests.swift; sourceTree = "<group>"; };
+		A11INFO0000000000000002 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		A11INFO0000000000000003 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		A11INFO0000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		A11INFO0000000000000006 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
@@ -210,6 +225,7 @@
 				5CD30D9EC2794BA58F498861 /* NavigationEngine.swift */,
 				C1A71E10B2C34D5E6F708105 /* NavigationLiveActivityManager.swift */,
 				EDD83D1D88BC554F2531FF97 /* SettingsStore.swift */,
+				A11WAKE0000000000000001 /* ScreenWakeController.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -251,6 +267,7 @@
 			isa = PBXGroup;
 			children = (
 				02DAA84EA96C602FF467A778 /* Assets.xcassets */,
+				A11INFO0000000000000001 /* InfoPlist.strings */,
 				0F7EEC8F951F4F801377727A /* MapsApp.swift */,
 				4D8D7F21606CEF575BF29E2D /* Config */,
 				77494FC53CB43BD03C989571 /* Models */,
@@ -281,6 +298,8 @@
 				D4E5F60718293A4B5C6D7E04 /* POIIconResolverTests.swift */,
 				ACF2B9EF6D3368B9494DB31C /* RequestGenerationTests.swift */,
 				2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */,
+				A11TEST0000000000000001 /* LocalizationTests.swift */,
+				A11TEST0000000000000003 /* ScreenWakeTests.swift */,
 			);
 			path = MapsTests;
 			sourceTree = "<group>";
@@ -318,6 +337,7 @@
 			isa = PBXGroup;
 			children = (
 				C1A71E10B2C34D5E6F708102 /* NavigationActivityAttributes.swift */,
+				A11L10N0000000000000001 /* L10n.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -326,6 +346,7 @@
 			isa = PBXGroup;
 			children = (
 				C1A71E10B2C34D5E6F708110 /* Info.plist */,
+				A11INFO0000000000000004 /* InfoPlist.strings */,
 				C1A71E10B2C34D5E6F708107 /* MapsWidgetsBundle.swift */,
 				C1A71E10B2C34D5E6F708109 /* NavigationLiveActivityWidget.swift */,
 			);
@@ -379,6 +400,7 @@
 			buildConfigurationList = C1A71E10B2C34D5E6F708115 /* Build configuration list for PBXNativeTarget "MapsWidgets" */;
 			buildPhases = (
 				C1A71E10B2C34D5E6F708116 /* Sources */,
+				A11WIDG0000000000000001 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -419,6 +441,7 @@
 			knownRegions = (
 				Base,
 				"zh-Hans",
+				en,
 			);
 			mainGroup = D2570B808FD0B6AB7F2C4209;
 			minimizedProjectReferenceProxies = 1;
@@ -441,6 +464,15 @@
 			files = (
 				2B07998A824E99CE036E80DB /* Assets.xcassets in Resources */,
 				2A28F3D45BFC666B9B97CA2A /* Preview Assets.xcassets in Resources */,
+				A11INFO0000000000000007 /* InfoPlist.strings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A11WIDG0000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A11INFO0000000000000008 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -489,6 +521,8 @@
 				A1B2C3D4E5F60718293A4B03 /* NavigationCameraFramingTests.swift in Sources */,
 				C1A71E10B2C34D5E6F70810C /* NavigationLiveActivityTests.swift in Sources */,
 				D4E5F60718293A4B5C6D7E03 /* POIIconResolverTests.swift in Sources */,
+				A11TEST0000000000000002 /* LocalizationTests.swift in Sources */,
+				A11TEST0000000000000004 /* ScreenWakeTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -515,6 +549,8 @@
 				62FB24C4FE35427CA79F5B78 /* NavigationEngine.swift in Sources */,
 				C1A71E10B2C34D5E6F708104 /* NavigationLiveActivityManager.swift in Sources */,
 				C1A71E10B2C34D5E6F708101 /* NavigationActivityAttributes.swift in Sources */,
+				A11L10N0000000000000002 /* L10n.swift in Sources */,
+				A11WAKE0000000000000002 /* ScreenWakeController.swift in Sources */,
 				7E503C887614A2AEE2A21450 /* MapCanvasView.swift in Sources */,
 				5E12C5E3BBE189F1376573E0 /* MapChromeViews.swift in Sources */,
 				2A61B7F6D05C447543901F1C /* MapDataProvider.swift in Sources */,
@@ -544,10 +580,32 @@
 				C1A71E10B2C34D5E6F708106 /* MapsWidgetsBundle.swift in Sources */,
 				C1A71E10B2C34D5E6F708108 /* NavigationLiveActivityWidget.swift in Sources */,
 				C1A71E10B2C34D5E6F708103 /* NavigationActivityAttributes.swift in Sources */,
+				A11L10N0000000000000003 /* L10n.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		A11INFO0000000000000001 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A11INFO0000000000000002 /* zh-Hans */,
+				A11INFO0000000000000003 /* en */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+		A11INFO0000000000000004 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A11INFO0000000000000005 /* zh-Hans */,
+				A11INFO0000000000000006 /* en */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin PBXTargetDependency section */
 		3239E3605C267E5F14083730 /* PBXTargetDependency */ = {

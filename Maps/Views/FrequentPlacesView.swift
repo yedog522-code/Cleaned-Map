@@ -8,10 +8,10 @@ struct FrequentPlacesSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("常用地点", systemImage: "star.fill")
+                Label(L10n.frequentPlaces, systemImage: "star.fill")
                     .font(.headline)
                 Spacer()
-                Button("添加") {
+                Button(L10n.add) {
                     editor = FrequentEditorState(target: .customNew, title: "")
                 }
                 .font(.subheadline.weight(.semibold))
@@ -48,7 +48,7 @@ struct FrequentPlacesSection: View {
         } label: {
             frequentCard(
                 title: slot.title,
-                subtitle: place?.name ?? "点击设置",
+                subtitle: place?.name ?? L10n.tapToSet,
                 symbol: slot.symbolName,
                 filled: place != nil
             )
@@ -56,14 +56,14 @@ struct FrequentPlacesSection: View {
         .buttonStyle(.plain)
         .contextMenu {
             if place != nil {
-                Button("更改") {
+                Button(L10n.change) {
                     editor = FrequentEditorState(target: .slot(slot), title: slot.title)
                 }
-                Button("移除", role: .destructive) {
+                Button(L10n.remove, role: .destructive) {
                     session.library.clearSlot(slot)
                 }
             } else {
-                Button("设置\(slot.title)") {
+                Button(L10n.setSlot(slot.title)) {
                     editor = FrequentEditorState(target: .slot(slot), title: slot.title)
                 }
             }
@@ -83,10 +83,10 @@ struct FrequentPlacesSection: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("更改") {
+            Button(L10n.change) {
                 editor = FrequentEditorState(target: .custom(item.id), title: item.title)
             }
-            Button("移除", role: .destructive) {
+            Button(L10n.remove, role: .destructive) {
                 session.library.removeCustomFrequent(id: item.id)
             }
         }
@@ -142,9 +142,9 @@ struct FrequentPlaceEditor: View {
         NavigationStack {
             List {
                 if case .customNew = state.target {
-                    TextField("名称，例如健身房", text: $customTitle)
+                    TextField(L10n.nameExampleGym, text: $customTitle)
                 } else if case .custom = state.target {
-                    TextField("名称", text: $customTitle)
+                    TextField(L10n.name, text: $customTitle)
                 }
 
                 Section {
@@ -152,14 +152,14 @@ struct FrequentPlaceEditor: View {
                         startAssignment()
                         dismiss()
                     } label: {
-                        Label("搜索地点", systemImage: "magnifyingglass")
+                        Label(L10n.searchPlace, systemImage: "magnifyingglass")
                     }
                     Button {
                         startAssignment()
                         session.assignFrequentUsingCurrentLocation()
                         dismiss()
                     } label: {
-                        Label("使用当前位置", systemImage: "location.fill")
+                        Label(L10n.useCurrentLocation, systemImage: "location.fill")
                     }
                     .disabled(session.locationService.isDenied)
                     Button {
@@ -167,15 +167,15 @@ struct FrequentPlaceEditor: View {
                         session.assignFrequentUsingMapCenter()
                         dismiss()
                     } label: {
-                        Label("使用地图中心", systemImage: "plus.viewfinder")
+                        Label(L10n.useMapCenter, systemImage: "plus.viewfinder")
                     }
                 } footer: {
-                    Text("设置后可在首页常用地点中一键打开。长按已保存的地点可以更改或移除。")
+                    Text(L10n.frequentPlacesFooter)
                 }
 
                 if canRemove {
                     Section {
-                        Button("移除这个常用地点", role: .destructive) {
+                        Button(L10n.removeThisFrequentPlace, role: .destructive) {
                             remove()
                             dismiss()
                         }
@@ -186,7 +186,7 @@ struct FrequentPlaceEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(L10n.done) { dismiss() }
                 }
             }
             .onAppear {
@@ -197,9 +197,9 @@ struct FrequentPlaceEditor: View {
 
     private var editorTitle: String {
         switch state.target {
-        case .slot(let slot): return "设置\(slot.title)"
-        case .customNew: return "添加常用地点"
-        case .custom: return "更改常用地点"
+        case .slot(let slot): return L10n.setSlot(slot.title)
+        case .customNew: return L10n.addFrequentPlace
+        case .custom: return L10n.changeFrequentPlace
         }
     }
 
@@ -238,14 +238,14 @@ struct FrequentAssignmentBanner: View {
                 Image(systemName: "star.fill")
                     .foregroundStyle(MapsTheme.blue)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("正在设置\(assignment.title)")
+                    Text(L10n.settingAssignment(assignment.title))
                         .font(.subheadline.weight(.semibold))
-                    Text("搜索并选择一个地点，或使用当前位置 / 地图中心。")
+                    Text(L10n.assignmentHint)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("取消") {
+                Button(L10n.cancel) {
                     session.cancelFrequentAssignment()
                 }
                 .font(.subheadline.weight(.semibold))

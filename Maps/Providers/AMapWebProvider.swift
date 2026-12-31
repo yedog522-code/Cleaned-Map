@@ -130,17 +130,17 @@ final class AMapWebProvider: MapDataProvider {
             URLQueryItem(name: "radius", value: "200")
         ])
         guard let regeo = AMapJSON.dictionary(json["regeocode"]) else {
-            throw MapDataError.amap("逆地理编码失败")
+            throw MapDataError.amap(L10n.reverseGeocodeFailed)
         }
         let formatted = AMapJSON.string(regeo["formatted_address"])
         let component = AMapJSON.dictionary(regeo["addressComponent"])
         let pois = AMapJSON.dictionaries(regeo["pois"])
         let nearest = pois.first
-        let name = AMapJSON.string(nearest?["name"]) ?? formatted ?? "地图选点"
+        let name = AMapJSON.string(nearest?["name"]) ?? formatted ?? L10n.droppedPin
         return Place(
             id: String(format: "amap-geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
-            category: AMapJSON.string(nearest?["type"]) ?? "地点",
+            category: AMapJSON.string(nearest?["type"]) ?? L10n.placeFallback,
             categoryCode: AMapRouteParser.structuredCategoryCode(
                 typecode: nearest?["typecode"],
                 type: nearest?["type"]
@@ -220,7 +220,7 @@ final class AMapWebProvider: MapDataProvider {
             query.append(URLQueryItem(name: "destination_id", value: poiId))
         }
         let json = try await get(path: "/v5/direction/driving", query: query)
-        let planned = AMapRouteParser.pathRoutes(from: json, mode: .driving, fallbackPrefix: "驾车路线")
+        let planned = AMapRouteParser.pathRoutes(from: json, mode: .driving, fallbackPrefix: L10n.drivingRoutePrefix)
         if planned.isEmpty { throw MapDataError.noResults }
         return planned
     }
@@ -236,7 +236,7 @@ final class AMapWebProvider: MapDataProvider {
             URLQueryItem(name: "alternative_route", value: "3"),
             URLQueryItem(name: "show_fields", value: "cost,polyline,navi")
         ])
-        let planned = AMapRouteParser.pathRoutes(from: json, mode: .walking, fallbackPrefix: "步行路线")
+        let planned = AMapRouteParser.pathRoutes(from: json, mode: .walking, fallbackPrefix: L10n.walkingRoutePrefix)
         if planned.isEmpty { throw MapDataError.noResults }
         return planned
     }
@@ -279,7 +279,7 @@ final class AMapWebProvider: MapDataProvider {
         let city = originPlace.cityCode ?? originPlace.cityName
         let cityd = destPlace.cityCode ?? destPlace.cityName ?? city
         guard let city, let cityd else {
-            throw MapDataError.amap("无法确定公交规划所需的城市信息")
+            throw MapDataError.amap(L10n.cannotDetermineTransitCity)
         }
         let planned = try await requestTransitV3(
             key: key,
@@ -354,7 +354,7 @@ final class AMapWebProvider: MapDataProvider {
         components.path = path
         components.queryItems = query
         guard let url = components.url else {
-            throw MapDataError.network("无法构造高德请求")
+            throw MapDataError.network(L10n.cannotBuildAMapRequest)
         }
         try Task.checkCancellation()
         let request = URLRequest(url: url, timeoutInterval: 15)
@@ -364,7 +364,7 @@ final class AMapWebProvider: MapDataProvider {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         if let json, (200...299).contains(status), AMapJSON.statusOK(json) { return json }
         let error = status == 429
-            ? MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。")
+            ? MapDataError.amapRateLimited(L10n.amapTooFrequent)
             : json.map(AMapJSON.serviceError)
         if let error, case .amapRateLimited = error {
             backfillPause = (.now + .seconds(15), error)
@@ -375,8 +375,8 @@ final class AMapWebProvider: MapDataProvider {
             throw error
         }
         guard (200...299).contains(status) else {
-            throw MapDataError.network("高德服务暂时无法连接，请稍后重试。")
+            throw MapDataError.network(L10n.amapUnreachable)
         }
-        throw error ?? MapDataError.network("高德返回了无法解析的数据")
+        throw error ?? MapDataError.network(L10n.amapUnreadable)
     }
 }

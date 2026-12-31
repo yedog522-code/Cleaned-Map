@@ -69,7 +69,7 @@ private struct NavigationLiveActivityLockScreenView: View {
                 Text(NavigationLiveActivityFormatting.compactDistance(context.state.distanceToManeuverMeters))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.86))
-                Text("前往 \(context.attributes.destinationName)")
+                Text(L10n.headingTo(context.attributes.destinationName))
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.86))
                     .lineLimit(1)

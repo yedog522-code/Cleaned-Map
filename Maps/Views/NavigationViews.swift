@@ -37,7 +37,7 @@ struct NavigationBanner: View {
                     Text("·")
                     Text(MapsFormatters.distance(remainingDistanceMeters))
                     Spacer()
-                    Text("到达 \(MapsFormatters.etaClock(remainingDurationSeconds))")
+                    Text(L10n.arriveAt(MapsFormatters.etaClock(remainingDurationSeconds)))
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -63,9 +63,9 @@ struct NavigationBanner: View {
     }
 
     private var bannerInstruction: String {
-        if session.rerouteStatus != nil { return "已偏离原路线，请留意道路标志" }
-        if arrived { return "到达目的地" }
-        return session.currentNavigationStep?.instruction ?? "沿路线继续前行"
+        if session.rerouteStatus != nil { return L10n.offRouteWatchSigns }
+        if arrived { return L10n.arrivedAtDestination }
+        return session.currentNavigationStep?.instruction ?? L10n.continueOnRoute
     }
 
     private var bannerDistanceMeters: Double {
@@ -104,26 +104,26 @@ struct NavigationFooter: View {
                 Button {
                     session.toggleNavigationOverview()
                 } label: {
-                    Label(session.isNavigationOverview ? "跟随" : "全览",
+                    Label(session.isNavigationOverview ? L10n.follow : L10n.overview,
                           systemImage: session.isNavigationOverview ? "location.fill" : "map")
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel(session.isNavigationOverview ? "恢复导航跟随" : "导航全览")
+                .accessibilityLabel(session.isNavigationOverview ? L10n.resumeNavigationFollow : L10n.navigationOverview)
 
                 Button {
                     session.showNavigationRouteDetails = true
                 } label: {
-                    Label("详情", systemImage: "list.bullet")
+                    Label(L10n.details, systemImage: "list.bullet")
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel("路线详情")
+                .accessibilityLabel(L10n.routeDetails)
 
                 Button {
                     session.endNavigation()
                 } label: {
-                    Text("结束导航")
+                    Text(L10n.endNavigation)
                         .frame(maxWidth: .infinity, minHeight: 36)
                 }
                 .buttonStyle(.borderedProminent)
@@ -152,7 +152,7 @@ private struct NavigationOverviewChoices: View {
     var body: some View {
         HStack(spacing: 8) {
             if session.showTrafficOnly {
-                Text("已隐藏路线，查看底图路况")
+                Text(L10n.routesHiddenTraffic)
                     .font(.subheadline.weight(.medium))
                     .frame(maxWidth: .infinity, minHeight: 54)
             } else if session.overviewRoutes.count > 1 {
@@ -167,7 +167,7 @@ private struct NavigationOverviewChoices: View {
                                 session.chooseNavigationRoute(option.id)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(active ? "当前路线" : "路线 \(option.id + 1)  ·  \(option.name)")
+                                    Text(active ? L10n.currentRoute : L10n.routeNumber(option.id + 1, name: option.name))
                                         .font(.caption.weight(.medium))
                                         .lineLimit(1)
                                     Text("\(time) · \(distance)")
@@ -187,7 +187,7 @@ private struct NavigationOverviewChoices: View {
                 }
                 .scrollIndicators(.hidden)
             } else {
-                Text("当前路线")
+                Text(L10n.currentRoute)
                     .font(.subheadline.bold())
                     .frame(maxWidth: .infinity, minHeight: 54)
             }
@@ -197,12 +197,12 @@ private struct NavigationOverviewChoices: View {
                 } label: {
                     VStack(spacing: 3) {
                         Image(systemName: session.showTrafficOnly ? "map" : "car.2")
-                        Text(session.showTrafficOnly ? "路线" : "路况").font(.caption.bold())
+                        Text(session.showTrafficOnly ? L10n.directions : L10n.traffic).font(.caption.bold())
                     }
                     .frame(width: 54, height: 54)
                     .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                 }
-                .accessibilityLabel(session.showTrafficOnly ? "恢复路线显示" : "隐藏路线查看底图路况")
+                .accessibilityLabel(session.showTrafficOnly ? L10n.restoreRouteDisplay : L10n.hideRoutesShowTraffic)
             }
         }
         .background {
@@ -226,7 +226,7 @@ struct NavigationRouteDetailsView: View {
                     headingSection
                     perspectiveSection
                     if session.transportMode != .transit {
-                        Toggle("自动缩放", isOn: Binding(
+                        Toggle(L10n.autoZoom, isOn: Binding(
                             get: { session.navigationAutoZoomEnabled },
                             set: { session.setNavigationAutoZoom($0) }
                         ))
@@ -241,11 +241,11 @@ struct NavigationRouteDetailsView: View {
                 .padding(20)
             }
             .background(detailBackground)
-            .navigationTitle("路线详情")
+            .navigationTitle(L10n.routeDetails)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("关闭") {
+                    Button(L10n.close) {
                         session.showNavigationRouteDetails = false
                         dismiss()
                     }
@@ -257,12 +257,12 @@ struct NavigationRouteDetailsView: View {
 
     private var headingSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("朝向选择")
+            Text(L10n.headingChoice)
                 .font(.headline)
             ForEach([NavigationMapOrientation.compass, NavigationMapOrientation.northUp], id: \.title) { orientation in
                 choiceRow(
                     title: orientation.title,
-                    subtitle: orientation == .compass ? "地图随行进方向转动" : "地图始终保持北向上",
+                    subtitle: orientation == .compass ? L10n.mapTurnsWithTravel : L10n.mapAlwaysNorthUp,
                     selected: session.navigationMapOrientation == orientation
                 ) {
                     session.setNavigationMapOrientation(orientation)
@@ -273,7 +273,7 @@ struct NavigationRouteDetailsView: View {
 
     private var perspectiveSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("视角选择")
+            Text(L10n.perspectiveChoice)
                 .font(.headline)
             HStack(spacing: 12) {
                 ForEach(NavigationMapPerspective.allCases) { perspective in
@@ -309,19 +309,19 @@ struct NavigationRouteDetailsView: View {
 
     private var routeSummarySection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("行程概览")
+            Text(L10n.tripOverview)
                 .font(.headline)
             HStack {
-                summaryChip(title: "剩余时间", value: MapsFormatters.duration(remainingDurationSeconds))
-                summaryChip(title: "剩余距离", value: MapsFormatters.distance(remainingDistanceMeters))
-                summaryChip(title: "到达", value: MapsFormatters.etaClock(remainingDurationSeconds))
+                summaryChip(title: L10n.remainingTime, value: MapsFormatters.duration(remainingDurationSeconds))
+                summaryChip(title: L10n.remainingDistance, value: MapsFormatters.distance(remainingDistanceMeters))
+                summaryChip(title: L10n.arrive, value: MapsFormatters.etaClock(remainingDurationSeconds))
             }
         }
     }
 
     private var stepsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("路线步骤")
+            Text(L10n.routeSteps)
                 .font(.headline)
             if let route = session.selectedRoute {
                 VStack(alignment: .leading, spacing: 12) {
@@ -344,7 +344,7 @@ struct NavigationRouteDetailsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(choiceFill(selected: false))
             } else {
-                Text("暂无路线步骤")
+                Text(L10n.noRouteSteps)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

@@ -97,7 +97,7 @@ extension MapSession {
             switch result {
             case .success(var planned):
                 if fallback {
-                    for index in planned.indices { planned[index].sourceLabel = "路线由高德提供" }
+                    for index in planned.indices { planned[index].sourceLabel = L10n.routeProvidedByAMap }
                 }
                 self.lastAlternativesOrigin = GeoPoint(origin)
                 if rerouting {

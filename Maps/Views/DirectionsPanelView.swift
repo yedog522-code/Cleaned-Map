@@ -19,23 +19,23 @@ struct DirectionsPanelView: View {
                         Image(systemName: "chevron.left")
                             .font(.headline)
                     }
-                    Text("路线")
+                    Text(L10n.directions)
                         .font(.title3.weight(.bold))
                     Spacer()
-                    Button("结束") { session.collapseHome() }
+                    Button(L10n.end) { session.collapseHome() }
                 }
                 .padding(.horizontal, 16)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("我的位置", systemImage: "location.fill")
+                    Label(L10n.myLocation, systemImage: "location.fill")
                         .foregroundStyle(MapsTheme.blue)
-                    Label(session.selectedPlace?.name ?? "目的地", systemImage: "mappin.circle.fill")
+                    Label(session.selectedPlace?.name ?? L10n.destination, systemImage: "mappin.circle.fill")
                         .foregroundStyle(MapsTheme.pin)
                 }
                 .font(.subheadline.weight(.medium))
                 .padding(.horizontal, 16)
 
-                Picker("出行方式", selection: $session.transportMode) {
+                Picker(L10n.travelMode, selection: $session.transportMode) {
                     ForEach(TransportMode.allCases) { mode in
                         Label(mode.title, systemImage: mode.symbolName).tag(mode)
                     }
@@ -52,7 +52,7 @@ struct DirectionsPanelView: View {
                 }
 
                 if session.isPlanningRoute {
-                    ProgressView("正在规划路线…")
+                    ProgressView(L10n.planningRoute)
                         .frame(maxWidth: .infinity, minHeight: 80)
                     if session.transportMode == .transit && !session.settings.hasAMapKey {
                         transitAssistButtons
@@ -78,7 +78,7 @@ struct DirectionsPanelView: View {
                         Button {
                             session.startNavigation()
                         } label: {
-                            Text("开始导航")
+                            Text(L10n.startNavigation)
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 12)
@@ -98,11 +98,11 @@ struct DirectionsPanelView: View {
     @ViewBuilder
     private var transitEmptyState: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(session.routeError ?? "暂无可用路线")
+            Text(session.routeError ?? L10n.noRouteAvailable)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("重试") { session.planRoutes() }
+            Button(L10n.retry) { session.planRoutes() }
             if session.transportMode == .transit || session.showsTransitAssistActions {
                 transitAssistButtons
             }
@@ -116,7 +116,7 @@ struct DirectionsPanelView: View {
             Button {
                 session.openTransitInAppleMaps()
             } label: {
-                Label("在 Apple 地图中查看公交", systemImage: "map")
+                Label(L10n.viewTransitInAppleMaps, systemImage: "map")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -128,7 +128,7 @@ struct DirectionsPanelView: View {
                 Button {
                     session.openAMapKeySettings()
                 } label: {
-                    Label("填写高德 Key 以显示公交路线", systemImage: "key.fill")
+                    Label(L10n.enterAMapKeyForTransit, systemImage: "key.fill")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -193,16 +193,16 @@ struct DirectionsPanelView: View {
     private func routeSummary(_ route: PlannedRoute) -> String {
         var parts = [MapsFormatters.distance(route.distanceMeters), route.name]
         if let walking = route.walkingDistanceMeters {
-            parts.append("步行 \(MapsFormatters.distance(walking))")
+            parts.append(L10n.walkingDistance(MapsFormatters.distance(walking)))
         }
         if let transfers = route.transferCount {
-            parts.append(transfers == 0 ? "无需换乘" : "换乘 \(transfers) 次")
+            parts.append(transfers == 0 ? L10n.noTransfer : L10n.transfers(transfers))
         }
         if let fare = route.fareText {
             parts.append(fare)
         }
         if let departure = route.departureDate {
-            parts.append("出发 \(MapsFormatters.clock(departure))")
+            parts.append(L10n.departsAt(MapsFormatters.clock(departure)))
         }
         return parts.joined(separator: " · ")
     }

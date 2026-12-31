@@ -44,7 +44,7 @@ struct PlaceDetailView: View {
                     Button {
                         session.startDirections(to: place)
                     } label: {
-                        Label("路线", systemImage: "arrow.triangle.turn.up.right.diamond.fill")
+                        Label(L10n.directions, systemImage: "arrow.triangle.turn.up.right.diamond.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
@@ -54,25 +54,25 @@ struct PlaceDetailView: View {
 
                     HStack(spacing: 10) {
                         actionButton(
-                            title: session.library.isFavorite(place) ? "已收藏" : "收藏",
+                            title: session.library.isFavorite(place) ? L10n.saved : L10n.save,
                             symbol: session.library.isFavorite(place) ? "heart.fill" : "heart"
                         ) {
                             session.toggleFavorite(place)
                         }
 
                         ShareLink(item: place.shareText) {
-                            actionLabel(title: "分享", symbol: "square.and.arrow.up")
+                            actionLabel(title: L10n.share, symbol: "square.and.arrow.up")
                         }
 
                         if let phone = place.phone, let url = URL(string: "tel://\(phone.filter { $0.isNumber || $0 == "+" })") {
                             Link(destination: url) {
-                                actionLabel(title: "呼叫", symbol: "phone.fill")
+                                actionLabel(title: L10n.call, symbol: "phone.fill")
                             }
                         }
 
                         if let website = place.website, let url = URL(string: website) {
                             Link(destination: url) {
-                                actionLabel(title: "网站", symbol: "safari")
+                                actionLabel(title: L10n.website, symbol: "safari")
                             }
                         }
                     }
@@ -93,10 +93,10 @@ struct PlaceDetailView: View {
             .mapsSheetScrollContainer(detent: session.detent, scrollAtTop: $scrollAtTop)
         } else {
             VStack(spacing: 12) {
-                Text("未选择地点")
+                Text(L10n.noPlaceSelected)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Button("返回") { session.collapseHome() }
+                Button(L10n.back) { session.collapseHome() }
             }
             .frame(maxWidth: .infinity, minHeight: 80)
         }

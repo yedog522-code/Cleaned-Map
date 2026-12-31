@@ -48,7 +48,7 @@ struct SearchHomeView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(searchFocused ? MapsTheme.blue : .secondary)
                 .scaleEffect(searchFocused ? 1.08 : 1)
-            TextField("搜索地图", text: Binding(
+            TextField(L10n.searchMaps, text: Binding(
                 get: { session.searchText },
                 set: { text in
                     // UIKit can write the displayed text back when editing ends.
@@ -83,7 +83,7 @@ struct SearchHomeView: View {
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(MapsTheme.blue)
             }
-            .accessibilityLabel("个人资料与设置")
+            .accessibilityLabel(L10n.profileAndSettings)
         }
         .padding(.horizontal, searchFocused ? 14 : 12)
         .padding(.vertical, searchFocused || session.detent != .collapsed ? 12 : 11)
@@ -103,14 +103,14 @@ struct SearchHomeView: View {
                 FrequentPlacesSection(session: session)
                 categoryRow
                 if !session.library.favorites.isEmpty {
-                    placeSection(title: "收藏", places: session.library.favorites, symbol: "heart.fill")
+                    placeSection(title: L10n.favorites, places: session.library.favorites, symbol: "heart.fill")
                 }
                 if !session.library.recents.isEmpty {
                     HStack {
-                        Text("最近搜索")
+                        Text(L10n.recentSearches)
                             .font(.headline)
                         Spacer()
-                        Button("清除") { session.library.clearRecents() }
+                        Button(L10n.clear) { session.library.clearRecents() }
                             .font(.subheadline)
                     }
                     ForEach(session.library.recents) { place in
@@ -119,7 +119,7 @@ struct SearchHomeView: View {
                         }
                     }
                 } else if session.library.favorites.isEmpty {
-                    Text("搜索地点、餐厅或地址，也可以点选上方分类。")
+                    Text(L10n.searchHint)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
@@ -171,10 +171,10 @@ struct SearchHomeView: View {
             homeBody
         } else if session.suggestions.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text(session.isCompleting ? "正在查找 “\(session.searchText)”" : "暂无搜索建议，可以直接搜索。")
+                Text(session.isCompleting ? L10n.searchingFor(session.searchText) : L10n.noSuggestions)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Button("搜索 “\(session.searchText)”") {
+                Button(L10n.searchFor(session.searchText)) {
                     session.submitSearch()
                 }
                 .font(.body.weight(.semibold))
@@ -217,10 +217,10 @@ struct SearchHomeView: View {
     private var resultsBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(session.isSearching ? "正在搜索…" : "搜索结果")
+                Text(session.isSearching ? L10n.searching : L10n.searchResults)
                     .font(.headline)
                 Spacer()
-                Button("完成") { session.collapseHome() }
+                Button(L10n.done) { session.collapseHome() }
             }
             if session.isSearching {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 80)
@@ -228,7 +228,7 @@ struct SearchHomeView: View {
                 Text(error)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Button("重试") { session.retrySearch() }
+                Button(L10n.retry) { session.retrySearch() }
                     .font(.body.weight(.semibold))
             } else {
                 ScrollView {
@@ -273,7 +273,7 @@ struct PlaceRow: View {
                         .font(.body.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text(place.address ?? place.category ?? "地点")
+                    Text(place.address ?? place.category ?? L10n.placeFallback)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

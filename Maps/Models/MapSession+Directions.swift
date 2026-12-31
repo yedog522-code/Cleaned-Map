@@ -54,7 +54,7 @@ extension MapSession {
         guard let origin = locationService.freshCoordinate else {
             // A later grant can resume planning, but only from a fresh fix.
             routeAwaitingFix = true
-            routeError = !locationService.isDenied ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
+            routeError = !locationService.isDenied ? L10n.fetchingLocationThenAutoRoute : L10n.allowLocationInSettings
             showsTransitAssistActions = mode == .transit
             if !locationService.isDenied { locationService.requestFreshFix() }
             return
@@ -126,34 +126,34 @@ extension MapSession {
             }
         }
         if MapDataError.isOffline(failure) {
-            return "当前网络不可用，请联网后重试。"
+            return L10n.networkUnavailable
         }
         if (failure as NSError).domain == NSURLErrorDomain {
-            return "暂时无法规划路线，请检查网络后重试。"
+            return L10n.cannotPlanRouteCheckNetwork
         }
         if mode == .transit && !usingAMap {
-            return "暂时无法获取公交预计时间。可在 Apple 地图中查看，或填写高德 Key 获取换乘方案。"
+            return L10n.transitETAUnavailable
         }
         if usingAMap {
-            if mode == .transit { return "高德暂时无法规划公交路线，请稍后重试或在 Apple 地图中查看。" }
+            if mode == .transit { return L10n.amapTransitUnavailable }
             if case .noResults = failure as? MapDataError {
-                return "高德未找到可用路线，请检查起终点或更换出行方式。"
+                return L10n.amapNoRoute
             }
-            return "高德暂时无法规划路线，请稍后重试或更换出行方式。"
+            return L10n.amapCannotPlanRoute
         }
         if let mapError = failure as? MKError, mapError.code == .loadingThrottled {
-            return "Apple 地图路线请求过于频繁，请稍后重试。"
+            return L10n.appleRouteThrottled
         }
         if case .noResults = failure as? MapDataError {
-            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
+            return L10n.appleNoRoute
         }
         if isDirectionsUnavailable(failure) {
             if !hasAMapKey && CoordinateTransform.isInChina(origin) {
-                return "当前地区 Apple 地图无法规划路线。可在设置中填写高德 Key 后重试。"
+                return L10n.appleCannotPlanInRegion
             }
-            return "Apple 地图未找到可用路线，请检查起终点或更换出行方式。"
+            return L10n.appleNoRoute
         }
-        return "暂时无法规划路线，请检查网络或更换出行方式后重试。"
+        return L10n.cannotPlanRouteRetry
     }
 
     static func isDirectionsUnavailable(_ error: Error) -> Bool {
@@ -179,7 +179,7 @@ extension MapSession {
     ) {
         var routes = planned
         if usedAMapTransit {
-            for index in routes.indices { routes[index].sourceLabel = "公交路线由高德提供" }
+            for index in routes.indices { routes[index].sourceLabel = L10n.transitProvidedByAMap }
         } else if let sourceLabel {
             for index in routes.indices { routes[index].sourceLabel = sourceLabel }
         }
@@ -232,7 +232,7 @@ extension MapSession {
             applyPlannedRoutes(
                 planned,
                 usedAMapTransit: false,
-                sourceLabel: "路线由高德提供",
+                sourceLabel: L10n.routeProvidedByAMap,
                 destinationID: destination.id,
                 mode: mode
             )

@@ -26,7 +26,7 @@ struct ProfileAvatarButton: View {
             .mapsChromeBackground(Circle(), style: uiStyle)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("个人资料与设置")
+        .accessibilityLabel(L10n.profileAndSettings)
     }
 }
 
@@ -43,7 +43,7 @@ struct MapControlsPill: View {
                     .font(.system(size: 17, weight: .semibold))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("地图样式")
+            .accessibilityLabel(L10n.mapStyle)
 
             Divider().frame(width: 28)
 
@@ -55,7 +55,7 @@ struct MapControlsPill: View {
                     .foregroundStyle(session.followMode == .none ? Color.primary : MapsTheme.blue)
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("定位")
+            .accessibilityLabel(L10n.locate)
         }
         .mapsChromeBackground(
             RoundedRectangle(
@@ -82,7 +82,7 @@ struct MapStyleSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 18) {
-                Text("地图样式")
+                Text(L10n.mapStyle)
                     .font(.title3.weight(.semibold))
 
                 HStack(spacing: 12) {
@@ -113,7 +113,7 @@ struct MapStyleSheet: View {
                 }
 
                 Toggle(isOn: $session.is3D) {
-                    Label(session.is3D ? "三维地图" : "二维地图", systemImage: session.is3D ? "view.3d" : "square")
+                    Label(session.is3D ? L10n.map3D : L10n.map2D, systemImage: session.is3D ? "view.3d" : "square")
                 }
                 .onChange(of: session.is3D) { _, _ in
                     session.applyPitch()
@@ -127,7 +127,7 @@ struct MapStyleSheet: View {
             .scrollContentBackground(session.settings.uiStyle.isLiquidGlass ? .hidden : .automatic)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                    Button(L10n.done) { dismiss() }
                 }
             }
         }

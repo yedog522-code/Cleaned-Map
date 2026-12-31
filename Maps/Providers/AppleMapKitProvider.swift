@@ -222,7 +222,7 @@ final class AppleMapKitProvider: MapDataProvider {
             geocoder.cancelGeocode()
         }
         let mark = marks.first
-        let name = mark?.name ?? mark?.thoroughfare ?? "地图选点"
+        let name = mark?.name ?? mark?.thoroughfare ?? L10n.droppedPin
         let address = Self.joinedAddress([
             mark?.administrativeArea,
             mark?.locality,
@@ -233,7 +233,7 @@ final class AppleMapKitProvider: MapDataProvider {
         return Place(
             id: String(format: "geo-%.5f-%.5f", coordinate.latitude, coordinate.longitude),
             name: name,
-            category: "地点",
+            category: L10n.placeFallback,
             categoryCode: nil,
             address: address.isEmpty ? mark?.name : address,
             point: GeoPoint(coordinate),
@@ -269,21 +269,21 @@ final class AppleMapKitProvider: MapDataProvider {
         let distance = eta.distance > 0 ? eta.distance : GeoPoint(origin).distance(to: destination.point)
         return PlannedRoute(
             id: "mk-transit-eta",
-            name: "公交预计到达",
+            name: L10n.transitETAName,
             distanceMeters: distance,
             durationSeconds: eta.expectedTravelTime,
             coordinates: [],
             steps: [
                 RouteStep(
                     id: "mk-transit-eta-step",
-                    instruction: "Apple 地图可提供该路线的公交方案与到站时间",
+                    instruction: L10n.appleTransitETAInstruction,
                     distanceMeters: distance,
                     point: destination.point,
                     symbolName: "bus.fill"
                 )
             ],
             mode: .transit,
-            sourceLabel: "Apple 地图仅提供公交预计时间，完整换乘方案请在 Apple 地图中查看。",
+            sourceLabel: L10n.appleTransitETASource,
             isETAOnly: true,
             departureDate: eta.expectedDepartureDate,
             arrivalDate: eta.expectedArrivalDate
@@ -403,7 +403,7 @@ final class AppleMapKitProvider: MapDataProvider {
     private static func place(from item: MKMapItem) -> Place? {
         let coordinate = item.placemark.coordinate
         guard CLLocationCoordinate2DIsValid(coordinate) else { return nil }
-        let name = item.name ?? item.placemark.name ?? "未命名地点"
+        let name = item.name ?? item.placemark.name ?? L10n.unnamedPlace
         let address = formattedAddress(item.placemark)
         return Place(
             id: item.identifier?.rawValue ?? "\(name)-\(coordinate.latitude)-\(coordinate.longitude)",
@@ -463,7 +463,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 symbolName: symbol(for: instruction, mode: mode)
             )
         }
-        let name = route.name.isEmpty ? "路线 \(index + 1)" : route.name
+        let name = route.name.isEmpty ? L10n.numberedRoute(index + 1) : route.name
         return PlannedRoute(
             id: "mk-route-\(index)-\(Int(exactly: route.distance.rounded(.towardZero)) ?? 0)",
             name: name,
@@ -490,40 +490,12 @@ final class AppleMapKitProvider: MapDataProvider {
 
     private static func localizedCategory(_ category: MKPointOfInterestCategory?) -> String? {
         guard let category else { return nil }
-        switch category {
-        case .restaurant: return "餐厅"
-        case .cafe: return "咖啡"
-        case .bakery: return "面包店"
-        case .park: return "公园"
-        case .parking: return "停车场"
-        case .gasStation: return "加油站"
-        case .hotel: return "酒店"
-        case .foodMarket: return "超市"
-        case .hospital: return "医院"
-        case .pharmacy: return "药店"
-        case .bank: return "银行"
-        case .atm: return "ATM"
-        case .publicTransport: return "公共交通"
-        case .airport: return "机场"
-        case .store: return "商店"
-        case .museum: return "博物馆"
-        case .theater: return "剧院"
-        case .nightlife: return "夜生活"
-        case .fitnessCenter: return "健身"
-        case .school: return "学校"
-        case .university: return "大学"
-        case .library: return "图书馆"
-        case .postOffice: return "邮局"
-        case .police: return "警察局"
-        case .fireStation: return "消防站"
-        case .beach: return "海滩"
-        case .nationalPark: return "国家公园"
-        case .zoo: return "动物园"
-        case .aquarium: return "水族馆"
-        case .stadium: return "体育场"
-        case .movieTheater: return "电影院"
-        default: return category.rawValue.replacingOccurrences(of: "MKPOICategory", with: "")
+        let key = category.rawValue.replacingOccurrences(of: "MKPOICategory", with: "")
+        let normalized = key.prefix(1).lowercased() + key.dropFirst()
+        if let localized = L10n.poiCategory(String(normalized)) {
+            return localized
         }
+        return key
     }
 
     private static func symbol(for instruction: String, mode: TransportMode) -> String {
