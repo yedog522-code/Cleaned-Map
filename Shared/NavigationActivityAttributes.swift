@@ -54,7 +54,8 @@ enum NavigationLiveActivityFormatting {
     }()
 
     static func etaClock(_ seconds: Double, now: Date = Date()) -> String {
-        clockFormatter.string(from: now.addingTimeInterval(seconds))
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int.max) else { return "—" }
+        return clockFormatter.string(from: now.addingTimeInterval(seconds))
     }
 
     static func contentState(

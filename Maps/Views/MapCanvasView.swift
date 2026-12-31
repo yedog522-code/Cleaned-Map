@@ -74,41 +74,27 @@ struct MapOverlayIdentity: Equatable {
 
 struct RouteOverlayKey: Equatable {
     var id: String
-    var coordinateCount: Int
-    var first: GeoPoint?
-    var middle: GeoPoint?
-    var last: GeoPoint?
-    var segmentCount: Int
-    var trafficCount: Int
-    var trafficFirst: GeoPoint?
-    var trafficLast: GeoPoint?
+    var coordinates: [GeoPoint]
+    var segments: [RouteSegment]
+    var trafficSections: [TrafficSection]
 
     init(_ route: PlannedRoute) {
         id = route.id
-        coordinateCount = route.coordinates.count
-        first = route.coordinates.first
-        middle = route.coordinates.isEmpty ? nil : route.coordinates[route.coordinates.count / 2]
-        last = route.coordinates.last
-        segmentCount = route.segments.count
-        trafficCount = route.trafficSections.count
-        trafficFirst = route.trafficSections.first?.coordinates.first
-        trafficLast = route.trafficSections.last?.coordinates.last
+        coordinates = route.coordinates
+        segments = route.segments
+        trafficSections = route.trafficSections
     }
 }
 
 struct OverviewOverlayKey: Equatable {
     var id: Int
-    var pointCount: Int
-    var first: GeoPoint?
-    var last: GeoPoint?
-    var trafficCount: Int
+    var points: [GeoPoint]
+    var trafficSections: [TrafficSection]
 
     init(_ route: NavigationOverviewRoute) {
         id = route.id
-        pointCount = route.points.count
-        first = route.points.first
-        last = route.points.last
-        trafficCount = route.trafficSections.count
+        points = route.points
+        trafficSections = route.trafficSections
     }
 }
 
@@ -190,7 +176,8 @@ struct MapCanvasView: View {
             session.mapGestureChanged(
                 active: states.contains(true),
                 panned: dragging,
-                pinched: pinching
+                pinched: pinching,
+                rotated: rotating
             )
         }
     }

@@ -56,12 +56,16 @@ enum RerouteCandidateSelection {
         return bearing(from: start, to: end)
     }
 
-    private static func isUnreasonablePenalty(_ candidate: PlannedRoute, comparedTo baseline: PlannedRoute) -> Bool {
-        if baseline.durationSeconds > 0, candidate.durationSeconds > 0 {
+    /// Duration and distance are independent. A missing or zero value on one
+    /// metric must not skip the other, and a non-finite candidate is never chosen.
+    static func isUnreasonablePenalty(_ candidate: PlannedRoute, comparedTo baseline: PlannedRoute) -> Bool {
+        if !candidate.durationSeconds.isFinite || !candidate.distanceMeters.isFinite { return true }
+        if candidate.durationSeconds < 0 || candidate.distanceMeters < 0 { return true }
+        if baseline.durationSeconds.isFinite, baseline.durationSeconds > 0, candidate.durationSeconds > 0 {
             if candidate.durationSeconds > baseline.durationSeconds * maximumDurationRatio { return true }
             if candidate.durationSeconds > baseline.durationSeconds + maximumExtraDuration { return true }
         }
-        if baseline.distanceMeters > 0, candidate.distanceMeters > 0 {
+        if baseline.distanceMeters.isFinite, baseline.distanceMeters > 0, candidate.distanceMeters > 0 {
             if candidate.distanceMeters > baseline.distanceMeters * maximumDistanceRatio { return true }
             if candidate.distanceMeters > baseline.distanceMeters + maximumExtraDistance { return true }
         }
