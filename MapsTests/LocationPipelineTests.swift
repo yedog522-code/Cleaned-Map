@@ -7,6 +7,34 @@ import XCTest
 final class LocationPipelineTests: XCTestCase {
     private let hangzhou = CLLocationCoordinate2D(latitude: 30.3260, longitude: 120.1280)
 
+    func testHeadingUsesDisplacementWithoutCourseAndTakesShortArcAcrossNorth() throws {
+        var filter = DrivingHeading()
+        func sample(_ i: Int, speed: Double = 10, accuracy: Double = 5) -> CLLocation {
+            CLLocation(coordinate: MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 3),
+                       altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
+                       course: -1, speed: speed, timestamp: Date(timeIntervalSince1970: Double(i)))
+        }
+        XCTAssertNil(filter.update(sample(0, speed: 2), compass: 345))
+        XCTAssertNil(filter.update(sample(1), compass: 345))
+        XCTAssertNil(filter.update(sample(2), compass: 345))
+        let angle = try XCTUnwrap(filter.update(sample(3), compass: 345))
+        XCTAssertTrue(angle > 345 || angle < 4)
+        XCTAssertNil(filter.update(sample(4, accuracy: 35), compass: 20))
+        XCTAssertNil(filter.update(sample(5), compass: 20))
+        XCTAssertNil(filter.update(sample(10), compass: 20))
+        XCTAssertNil(filter.update(sample(11), compass: 20))
+    }
+
+    func testReportedSpeedAloneNeverOverridesCompass() {
+        var filter = DrivingHeading()
+        for i in 0...10 {
+            let stationary = CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: 4,
+                                        verticalAccuracy: 5, course: 100, speed: 10,
+                                        timestamp: Date(timeIntervalSince1970: Double(i)))
+            XCTAssertNil(filter.update(stationary, compass: 350))
+        }
+    }
+
     func testJoinedAddressKeepsLatinPartsSeparated() {
         XCTAssertEqual(
             AppleMapKitProvider.joinedAddress(["Zhejiang", "Hangzhou", "冯山人巷"]),
@@ -74,6 +102,67 @@ final class LocationPipelineTests: XCTestCase {
         service.setBackgrounded(false, now: original.timestamp.addingTimeInterval(30))
         XCTAssertNil(service.coordinate)
         XCTAssertNil(service.distanceLocation)
+    }
+
+    func testBatchPublishesOnlyTheNewestUsableFixEvenWhenLastSampleIsBad() {
+        let service = authorizedService()
+        var updates = 0
+        service.onUpdate = { updates += 1 }
+        let moved = CLLocationCoordinate2D(latitude: 30.3272, longitude: 120.1280)
+        let best = fix(moved, accuracy: 8, age: 2)
+        service.accept([
+            fix(hangzhou, accuracy: 10, age: 3), best,
+            fix(hangzhou, accuracy: 45, age: 1), fix(hangzhou, accuracy: 150, age: 0)
+        ])
+        XCTAssertEqual(service.location, best)
+        XCTAssertEqual(updates, 1)
+        service.accept([fix(hangzhou, accuracy: 4, age: 5), fix(hangzhou, accuracy: -1, age: 0)])
+        XCTAssertEqual(service.location, best)
+        XCTAssertEqual(updates, 1)
+    }
+
+    func testExpiredForegroundFixCannotStartPlanningAndFreshBatchResumesIt() async throws {
+        let service = authorizedService()
+        let cached = fix(hangzhou, accuracy: 8, age: 45)
+        service.accept([cached], now: cached.timestamp)
+        XCTAssertNotNil(service.coordinate)
+        XCTAssertNil(service.freshCoordinate)
+        let provider = MockMapProvider()
+        let suite = "maps.expired.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = MapSession(
+            provider: provider, library: LibraryStore(defaults: defaults),
+            settings: SettingsStore(defaults: defaults, keychainAccount: nil), locationService: service
+        )
+        session.startDirections(to: .fromCoordinate(hangzhou))
+        XCTAssertNil(service.location)
+        XCTAssertFalse(session.isPlanningRoute)
+        XCTAssertTrue(session.routeError?.contains("定位") == true)
+        let moved = CLLocationCoordinate2D(latitude: 30.3272, longitude: 120.1280)
+        service.accept([fix(moved, accuracy: 8, age: 1), fix(hangzhou, accuracy: 100, age: 0)])
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(provider.routeModes, [.driving])
+        XCTAssertEqual(session.selectedRoute?.coordinates.first, GeoPoint(moved))
+    }
+
+    func testLateHeadingsCannotOverwriteNewerSamplesOrCrossSessions() {
+        let service = authorizedService()
+        service.setNavigating(true)
+        let sampleTime = Date()
+        service.acceptHeading(85, timestamp: sampleTime)
+        service.acceptHeading(10, timestamp: sampleTime.addingTimeInterval(-1))
+        XCTAssertEqual(service.headingDegrees, 85)
+        service.setBackgrounded(true)
+        service.setBackgrounded(false, now: sampleTime.addingTimeInterval(1))
+        service.acceptHeading(15, timestamp: sampleTime)
+        XCTAssertNil(service.headingDegrees)
+        service.acceptHeading(90, timestamp: sampleTime.addingTimeInterval(2))
+        XCTAssertEqual(service.headingDegrees, 90)
+        service.setNavigating(false)
+        service.setNavigating(true)
+        service.acceptHeading(20, timestamp: sampleTime.addingTimeInterval(-2))
+        XCTAssertNil(service.headingDegrees)
     }
 
     func testStaleCachedFixIsRejected() {

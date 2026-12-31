@@ -139,3 +139,90 @@ enum NavigationCameraFraming {
         )
     }
 }
+
+/// A trip-local filter, sampled only when a new location is available.
+/// Distances here describe the MapKit camera, not the width of the visible map.
+struct NavigationAutoZoom {
+    private var speed: Double?
+    private var sampleTime: Date?
+    private var step: Int?
+    private var holdUntil: Date?
+
+    mutating func target(
+        mode: TransportMode, fix: CLLocation, progress: NavigationProgress,
+        current: CLLocationDistance
+    ) -> CLLocationDistance? {
+        guard mode != .transit, !progress.isOffRoute,
+              fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 40,
+              progress.distanceToManeuverMeters.isFinite, progress.remainingDistanceMeters.isFinite else { return nil }
+        let time = fix.timestamp
+        if let sampleTime, time <= sampleTime { return nil }
+        // At walking speed the banner can lead the physical turn by 20 seconds.
+        // Start the three-second hold when the matched position crosses the turn.
+        let pending = progress.distanceToAnnouncedTurnMeters
+        let physicalStep = progress.stepIndex - (pending == nil ? 0 : 1)
+        if let step, physicalStep != step { holdUntil = time.addingTimeInterval(3) }
+        step = physicalStep
+
+        let meters = max(0, min(pending ?? progress.distanceToManeuverMeters, progress.remainingDistanceMeters))
+        let distance: Double
+        if progress.hasArrived {
+            distance = mode == .walking ? 250 : 350
+        } else if mode == .walking {
+            distance = Self.interpolate(meters, [(15, 250), (60, 350), (180, 500), (400, 600)])
+        } else {
+            // An unavailable speed or a red light should not change the last usable scale.
+            guard fix.speed.isFinite, (0...70).contains(fix.speed), fix.speedAccuracy <= 10 else { return nil }
+            if fix.speed < 1, sampleTime != nil { return nil }
+            let elapsed = sampleTime.map { time.timeIntervalSince($0) } ?? 0
+            let filtered: Double
+            if let speed, elapsed < 20 {
+                filtered = speed + (fix.speed - speed) * (1 - exp(-elapsed / 2))
+            } else {
+                filtered = fix.speed
+            }
+            speed = filtered
+            let cruise = filtered < 1 ? 700 : Self.interpolate(filtered * 3.6, [
+                (5, 550), (20, 700), (40, 900), (60, 1_200),
+                (80, 1_800), (100, 2_200), (120, 2_800)
+            ])
+            let approach = Self.interpolate(meters, [
+                (50, 400), (200, 600), (500, 1_000), (800, 2_800)
+            ])
+            let seconds = meters / max(1, filtered)
+            let timed = Self.interpolate(seconds, [(5, 400), (12, 600), (25, 2_800)])
+            distance = min(cruise, approach, timed)
+        }
+        sampleTime = time
+        // Stay close when another action immediately follows the turn.
+        if distance > current, let holdUntil,
+           time < holdUntil || meters <= (mode == .walking ? 40 : 130) { return nil }
+        guard abs(distance - current) >= current * 0.08 else { return nil }
+        return distance
+    }
+
+    private static func interpolate(_ value: Double, _ stops: [(Double, Double)]) -> Double {
+        var (x, y) = stops[0]
+        if value <= x { return y }
+        for (nextX, nextY) in stops.dropFirst() {
+            if value <= nextX { return y + (value - x) / (nextX - x) * (nextY - y) }
+            (x, y) = (nextX, nextY)
+        }
+        return y
+    }
+}
+
+struct NavigationReturnTiming: Equatable {
+    let wait: TimeInterval
+    let animation: TimeInterval
+
+    static func policy(mode: TransportMode, speed: Double, progress: NavigationProgress?) -> Self {
+        let drivingSpeed = mode == .driving && (0...70).contains(speed) ? speed : 0
+        if let progress, !progress.hasArrived, !progress.isOffRoute,
+           progress.nextTurnMeters <= max(mode == .driving ? 120 : 35, drivingSpeed * 15) {
+            return Self(wait: 8, animation: 0.7)
+        }
+        if drivingSpeed >= 20 { return Self(wait: 40, animation: 1.4) }
+        return Self(wait: 25, animation: 1.0)
+    }
+}

@@ -25,10 +25,11 @@ final class MapSession {
     )
 
     var visualStyle: MapVisualStyle = .standard
-    var is3D = true
+    // Browsing starts flat in each new window and never overwrites guidance preferences.
+    var is3D = false
     var followMode: FollowMode = .none
     var navigationMapOrientation: NavigationMapOrientation = .compass
-    var navigationPerspective: NavigationMapPerspective = .threeD
+    var navigationPerspective: NavigationMapPerspective { settings.navigationPerspective }
     var showNavigationRouteDetails = false
     var mapCameraHeading: CLLocationDirection = 0
     var mapCameraPitch: Double = 0
@@ -60,6 +61,38 @@ final class MapSession {
     var navigationStepIndex = 0
     private(set) var navigationProgress: NavigationProgress?
     @ObservationIgnored private var navigationEngine: NavigationEngine?
+    @ObservationIgnored private var lastMatchedPoint: GeoPoint?
+    private(set) var isNavigationOverview = false
+    private(set) var tripStart: GeoPoint?
+    private(set) var overviewRoutes: [NavigationOverviewRoute] = []
+    var showTrafficOnly = false
+    private(set) var isRerouting = false
+    private(set) var rerouteUnavailable = false
+    var rerouteStatus: String? {
+        if isRerouting { return "正在重新规划…" }
+        if rerouteUnavailable { return "暂时无法重新规划" }
+        return nil
+    }
+    private(set) var motionHeading: CLLocationDirection?
+    @ObservationIgnored private var drivingHeading = DrivingHeading()
+    @ObservationIgnored private var deviation = OffRouteDetector()
+    @ObservationIgnored private var navigationRequest: Task<Void, Never>?
+    @ObservationIgnored private var navigationGeneration = RequestGeneration()
+    @ObservationIgnored private var overviewAnchor: GeoPoint?
+    @ObservationIgnored private var overviewEngines: [Int: NavigationEngine] = [:]
+    @ObservationIgnored private var overviewManuallyMoved = false
+    @ObservationIgnored private var lastAlternativesOrigin: GeoPoint?
+    @ObservationIgnored private var nextAlternativesRequest = Date.distantPast
+    @ObservationIgnored private var etaTask: Task<Void, Never>?
+    @ObservationIgnored private var nextETARequest = Date.distantPast
+    @ObservationIgnored private var trafficEstimate: DrivingETA?
+    @ObservationIgnored private var returnTask: Task<Void, Never>?
+    @ObservationIgnored private var releasedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var returnTiming: NavigationReturnTiming?
+    @ObservationIgnored private var returningUntil: ContinuousClock.Instant?
+    @ObservationIgnored private var gestureStartCenter: GeoPoint?
+    @ObservationIgnored private var touchingMap = false
+    @ObservationIgnored private var gesturePanned = false
 
     var showStyleSheet = false
     var showProfileSheet = false
@@ -76,11 +109,17 @@ final class MapSession {
     private var provider: MapDataProvider
     private let amapTransitProvider: MapDataProvider
     private var routeAwaitingFix = false
-    private var lastRouteOrigin: CLLocationCoordinate2D?
+    private enum RouteTrigger { case request, firstFix, movement }
+    @ObservationIgnored private var routeTrigger: RouteTrigger = .request
+    @ObservationIgnored private var routeRefreshAnchor: CLLocationCoordinate2D?
     private var lastRouteDestinationID: String?
     private var lastRouteMode: TransportMode?
     @ObservationIgnored private var headingCameraTask: Task<Void, Never>?
     @ObservationIgnored private var navigationCameraDistance = NavigationCameraFraming.defaultDistance
+    @ObservationIgnored private var autoZoom = NavigationAutoZoom()
+    @ObservationIgnored private var gestureStartDistance: CLLocationDistance?
+    @ObservationIgnored private var zoomDeadline: ContinuousClock.Instant?
+    private var manualZoomForTrip = false
     private let usesInjectedProvider: Bool
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var activeCategory: PlaceCategory?
@@ -93,6 +132,7 @@ final class MapSession {
     @ObservationIgnored private var categoryBackfillTask: Task<Void, Never>?
     @ObservationIgnored private var categoryBackfillNeedsRerun = false
     @ObservationIgnored private var suggestionCategoryTask: Task<Void, Never>?
+    @ObservationIgnored private var nextSuggestionCategoryIndex = 0
     @ObservationIgnored private var suggestionCategoryCache: [SuggestionKey: (category: String?, categoryCode: String)] = [:]
     private var didApplyInitialLocation = false
     private var searchAwaitingFirstFix = false
@@ -142,25 +182,48 @@ final class MapSession {
         return routes[selectedRouteIndex]
     }
 
+    // The matcher looks ahead by up to 28 m. Each step's point is its
+    // endpoint, so keep the instruction paired with that endpoint until crossed.
+    var navigationInstructionIndex: Int {
+        guard navigationProgress?.distanceToAnnouncedTurnMeters != nil else { return navigationStepIndex }
+        return max(0, navigationStepIndex - 1)
+    }
+
     var currentNavigationStep: RouteStep? {
-        guard let route = selectedRoute, route.steps.indices.contains(navigationStepIndex) else { return nil }
-        return route.steps[navigationStepIndex]
+        let index = navigationInstructionIndex
+        guard let route = selectedRoute, route.steps.indices.contains(index) else { return nil }
+        return route.steps[index]
+    }
+
+    var navigationHeading: CLLocationDirection? {
+        motionHeading ?? NavigationHeadingArrow.preferredHeading(
+            compass: locationService.headingDegrees, course: locationService.courseDegrees
+        )
+    }
+
+    var showsRoadTraffic: Bool {
+        visualStyle != .transit || (transportMode == .driving && (panel == .directions || panel == .navigation))
+    }
+
+    var uses3DElevation: Bool {
+        panel == .navigation ? !isNavigationOverview && navigationPerspective.is3D : is3D
     }
 
     var mapStyle: MapStyle {
-        let elevation: MapStyle.Elevation = is3D ? .realistic : .flat
+        let elevation: MapStyle.Elevation = uses3DElevation ? .realistic : .flat
         switch visualStyle {
         case .standard:
-            return .standard(elevation: elevation, pointsOfInterest: .all, showsTraffic: false)
+            return .standard(elevation: elevation, pointsOfInterest: .all, showsTraffic: showsRoadTraffic)
         case .driving:
             return .standard(elevation: elevation, emphasis: .muted, pointsOfInterest: .all, showsTraffic: true)
         case .transit:
             return .standard(
                 elevation: elevation,
-                pointsOfInterest: .including([.publicTransport, .parking, .airport, .hospital])
+                pointsOfInterest: .including([.publicTransport, .parking, .airport, .hospital]),
+                showsTraffic: showsRoadTraffic
             )
         case .satellite:
-            return is3D ? .hybrid(elevation: .realistic, pointsOfInterest: .all, showsTraffic: visualStyle == .driving) : .imagery(elevation: .flat)
+            return .hybrid(elevation: elevation, pointsOfInterest: .all, showsTraffic: showsRoadTraffic)
         }
     }
 
@@ -176,13 +239,33 @@ final class MapSession {
         locationService.setBackgrounded(backgrounded)
         if backgrounded {
             cancelHeadingCamera()
+            cancelAutoReturn()
+            touchingMap = false
+            gestureStartCenter = nil
+            gestureStartDistance = nil
+            zoomDeadline = nil
             categoryBackfillTask?.cancel()
             categoryBackfillTask = nil
+            // Keep explicit searches and directions alive. A pending fragment
+            // can be reissued from the current text when the scene is active.
+            if panel == .search, isCompleting {
+                searchTask?.cancel()
+                searchTask = nil
+            }
             suggestionCategoryTask?.cancel()
         } else {
             if panel != .navigation { scheduleCategoryBackfill() }
-            if panel == .search { resolveSuggestionCategories(token: searchGeneration.value) }
-            if panel == .navigation { applyNavigationCamera() }
+            if panel == .search {
+                if isCompleting {
+                    scheduleAutocomplete()
+                } else if suggestionCategoryTask != nil {
+                    resolveSuggestionCategories(token: searchGeneration.value)
+                }
+            }
+            if panel == .navigation {
+                applyNavigationCamera(refreshZoom: true)
+                scheduleAutoReturn()
+            }
         }
     }
 
@@ -199,6 +282,8 @@ final class MapSession {
     }
 
     private func refreshProvider() {
+        cancelNavigationRequest()
+        cancelETA()
         cancelSearchWork()
         cancelRouteWork(clearResults: panel == .directions)
         if !usesInjectedProvider {
@@ -224,7 +309,7 @@ final class MapSession {
     func setDataSource(_ source: MapDataSource) {
         settings.dataSource = source
         refreshProvider()
-        if source == .amap && !settings.hasAMapKey {
+        if source == .amap && !settings.isRestoringAMapKey && !settings.hasAMapKey {
             bannerMessage = MapDataError.missingAMapKey.errorDescription
         } else {
             bannerMessage = "已切换到\(source.title)"
@@ -251,10 +336,9 @@ final class MapSession {
         }
         if panel == .directions, !isPlanningRoute {
             if routeAwaitingFix {
-                planRoutes()
-            } else if let planned = lastRouteOrigin,
-                      GeoPoint(planned).distance(to: GeoPoint(coordinate)) > 45 {
-                planRoutes()
+                planRoutes(trigger: .firstFix)
+            } else if shouldRefreshRoute(at: coordinate) {
+                planRoutes(trigger: .movement)
             }
         }
 
@@ -271,10 +355,17 @@ final class MapSession {
         }
         if !didApplyInitialLocation { didApplyInitialLocation = true }
         if panel == .navigation {
+            if transportMode == .driving, let fix = locationService.location {
+                motionHeading = drivingHeading.update(fix, compass: locationService.headingDegrees)
+            }
             updateNavigationProgress(coordinate: coordinate)
+            checkForDeviation()
+            refreshDrivingETA()
+            if isNavigationOverview { updateOverviewIfNeeded(coordinate) }
+            scheduleAutoReturn()
             updateNavigationLiveActivity()
             if followMode != .none {
-                applyNavigationCamera()
+                applyNavigationCamera(refreshZoom: true)
             }
         }
     }
@@ -286,6 +377,10 @@ final class MapSession {
         mapSize = size
         mapTopInset = topInset
         mapBottomInset = bottomInset
+        if isNavigationOverview {
+            fitOverview()
+            return
+        }
         if panel == .navigation, followMode != .none {
             applyNavigationCamera()
             return
@@ -334,8 +429,7 @@ final class MapSession {
                 bannerMessage = "定位权限未开启，请在系统设置中允许「地图」使用位置。"
                 return
             }
-            followMode = navigationMapOrientation == .compass ? .heading : .follow
-            applyNavigationCamera()
+            resumeNavigationFollow(animation: 0.65)
             return
         }
         recenterOnUser()
@@ -344,13 +438,17 @@ final class MapSession {
     func setNavigationMapOrientation(_ orientation: NavigationMapOrientation) {
         navigationMapOrientation = orientation
         guard panel == .navigation else { return }
+        guard !isNavigationOverview else { return }
+        cancelAutoReturn()
         followMode = orientation == .compass ? .heading : .follow
+        zoomDeadline = nil
         applyNavigationCamera()
     }
 
     func setNavigationPerspective(_ perspective: NavigationMapPerspective) {
-        navigationPerspective = perspective
-        guard panel == .navigation else { return }
+        settings.navigationPerspective = perspective
+        guard panel == .navigation, !isNavigationOverview else { return }
+        zoomDeadline = nil
         if followMode != .none {
             applyNavigationCamera()
         } else {
@@ -362,13 +460,71 @@ final class MapSession {
         }
     }
 
-    func updateMapCamera(_ camera: MapCamera) {
-        if panel == .navigation {
-            navigationCamera = camera
+    var navigationAutoZoomEnabled: Bool {
+        transportMode != .transit && settings.navigationAutoZoom && !manualZoomForTrip
+    }
+
+    func setNavigationAutoZoom(_ enabled: Bool) {
+        guard panel == .navigation, transportMode != .transit else { return }
+        settings.navigationAutoZoom = enabled
+        manualZoomForTrip = false
+        autoZoom = NavigationAutoZoom()
+        if !enabled, let zoomDeadline, zoomDeadline > .now, let camera = navigationCamera {
             navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
         }
+        zoomDeadline = nil
+        applyNavigationCamera(refreshZoom: enabled)
+    }
+
+    func updateMapCamera(_ camera: MapCamera, positionedByUser: Bool = false) {
+        if panel == .navigation, !locationService.isBackgrounded {
+            // Capture the displayed scale once. Intermediate frames of a native
+            // camera animation must never become the next requested distance.
+            if positionedByUser, gestureStartDistance == nil {
+                gestureStartDistance = navigationCamera?.distance ?? navigationCameraDistance
+                gestureStartCenter = (navigationCamera ?? cameraPosition.camera).map { GeoPoint($0.centerCoordinate) }
+                if isNavigationOverview { overviewManuallyMoved = true }
+                cancelAutoReturn()
+                cancelHeadingCamera()
+                zoomDeadline = nil
+            }
+            navigationCamera = camera
+            updateMapCameraPitch(camera.pitch)
+        }
         updateMapCameraHeading(camera.heading)
-        updateMapCameraPitch(camera.pitch)
+    }
+
+    func finishMapCameraChange(_ camera: MapCamera, positionedByUser: Bool) {
+        guard positionedByUser || gestureStartDistance != nil else { return }
+        guard panel == .navigation else {
+            userDidPanMap()
+            return
+        }
+        guard !locationService.isBackgrounded else { return }
+        let start = gestureStartDistance ?? navigationCameraDistance
+        let center = gestureStartCenter ?? cameraPosition.camera.map { GeoPoint($0.centerCoordinate) }
+        let moved = center?.distance(to: GeoPoint(camera.centerCoordinate)) ?? .infinity
+        gestureStartCenter = nil
+        gestureStartDistance = nil
+        zoomDeadline = nil
+        navigationCamera = camera
+        defer { gesturePanned = false }
+        guard !isNavigationOverview else {
+            overviewManuallyMoved = true
+            return
+        }
+        // A pitched pan changes MapKit's reported distance. Only a genuine
+        // centered zoom keeps follow, and a pan never re-centers on release.
+        let zoomed = abs(camera.distance - start) > start * 0.05
+        if transportMode != .transit, zoomed {
+            navigationCameraDistance = NavigationCameraFraming.clampedDistance(camera.distance)
+            manualZoomForTrip = true
+            if !gesturePanned, moved < max(3, start * 0.01), followMode != .none {
+                applyNavigationCamera()
+                return
+            }
+        }
+        userDidPanMap()
     }
 
     func updateMapCameraPitch(_ pitch: Double) {
@@ -391,12 +547,81 @@ final class MapSession {
 
     func userDidPanMap() {
         cancelHeadingCamera()
+        gestureStartDistance = nil
+        zoomDeadline = nil
         // MapKit already moved the camera. Never restore an earlier visible region here.
         mayFitResponse = false
         didApplyInitialLocation = true
         pendingRecenter = false
         searchAwaitingFirstFix = false
         if followMode != .none { followMode = .none }
+        cancelAutoReturn()
+        scheduleAutoReturn()
+    }
+
+    // A stationary finger during a long drag need not generate camera callbacks.
+    func mapGestureChanged(active: Bool, panned: Bool) {
+        guard panel == .navigation else { return }
+        touchingMap = active
+        if active {
+            gesturePanned = gesturePanned || panned
+            // MapKit's positionedByUser flag can lag the first drag frame.
+            if panned { followMode = .none }
+            cancelAutoReturn()
+            cancelHeadingCamera()
+            zoomDeadline = nil
+            if isNavigationOverview { overviewManuallyMoved = true }
+        } else {
+            if gestureStartDistance == nil { gesturePanned = false }
+            scheduleAutoReturn()
+        }
+    }
+
+    private func cancelAutoReturn() {
+        returnTask?.cancel()
+        returnTask = nil
+        returnTiming = nil
+        releasedAt = nil
+        returningUntil = nil
+    }
+
+    private func scheduleAutoReturn() {
+        guard panel == .navigation, followMode == .none, !isNavigationOverview,
+              !touchingMap, gestureStartDistance == nil, !locationService.isBackgrounded else { return }
+        let timing = NavigationReturnTiming.policy(mode: transportMode, speed: locationService.location?.speed ?? 0,
+                                                   progress: navigationProgress)
+        guard timing != returnTiming else { return }
+        // A change in road speed or approaching a turn can shorten the delay.
+        // Always measure from release, never from the latest GPS tick.
+        let start = releasedAt ?? .now
+        releasedAt = start
+        returnTiming = timing
+        returnTask?.cancel()
+        returnTask = Task { [weak self] in
+            do { try await Task.sleep(until: start + .seconds(timing.wait), clock: .continuous) }
+            catch { return }
+            guard !Task.isCancelled, let self, self.panel == .navigation, !self.isNavigationOverview,
+                  !self.touchingMap, self.gestureStartDistance == nil, self.followMode == .none,
+                  !self.locationService.isBackgrounded else { return }
+            self.resumeNavigationFollow(animation: timing.animation)
+        }
+    }
+
+    private func resumeNavigationFollow(animation: TimeInterval) {
+        cancelAutoReturn()
+        if isNavigationOverview && !isRerouting { cancelNavigationRequest() }
+        isNavigationOverview = false
+        showTrafficOnly = false
+        overviewRoutes = []
+        overviewEngines.removeAll()
+        overviewAnchor = nil
+        gestureStartDistance = nil
+        gestureStartCenter = nil
+        gesturePanned = false
+        followMode = navigationMapOrientation == .compass ? .heading : .follow
+        returningUntil = .now + .seconds(animation)
+        zoomDeadline = nil
+        applyNavigationCamera(refreshZoom: true)
     }
 
     func dismissKeyboard() {
@@ -455,9 +680,15 @@ final class MapSession {
         if !searchResults.isEmpty { searchResults = [] }
         guard !trimmed.isEmpty else { return }
         isCompleting = true
+        scheduleAutocomplete()
+    }
+
+    private func scheduleAutocomplete() {
+        guard !locationService.isBackgrounded else { return }
         let token = searchGeneration.value
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         searchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 220_000_000)
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
             guard let self, self.canApplySearch(token, in: .search) else { return }
             do {
                 let items = try await self.provider.autocomplete(query: trimmed, near: self.searchCenter)
@@ -539,6 +770,7 @@ final class MapSession {
             } catch {
                 guard self.canApplySearch(token, in: .results) else { return }
                 self.isSearching = false
+                if MapDataError.shouldPauseLookups(error) { self.searchAwaitingFirstFix = false }
                 self.searchError = MapDataError.searchFailure(error).errorDescription
             }
         }
@@ -619,12 +851,18 @@ final class MapSession {
     }
 
     private func resolveSuggestionCategories(token: Int) {
-        guard !locationService.isBackgrounded else { return }
+        // Only MapKit completions have a follow-up category lookup.
+        guard !locationService.isBackgrounded, provider.source == .appleMapKit else { return }
         let candidates = suggestions.prefix(6).enumerated().filter {
-            !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
+            $0.offset >= nextSuggestionCategoryIndex && !POIIconResolver.isStructuredCategoryCode($0.element.categoryCode)
         }
         guard !candidates.isEmpty else { return }
         suggestionCategoryTask = Task { [weak self, provider] in
+            defer {
+                // Completed misses and throttled lookups must not replay on every foreground.
+                // A cancelled task may already have a replacement.
+                if !Task.isCancelled { self?.suggestionCategoryTask = nil }
+            }
             for (index, suggestion) in candidates {
                 do {
                     // Allow a new fragment or a selection to cancel speculative lookups.
@@ -633,6 +871,8 @@ final class MapSession {
                     let resolved = try await provider.lookupSuggestionCategory(suggestion)
                     guard self.canApplySearch(token, in: .search), self.provider === provider,
                           self.suggestions.indices.contains(index), self.suggestions[index].id == suggestion.id else { return }
+                    // A completed miss is final for this list. A cancelled lookup still needs to resume.
+                    self.nextSuggestionCategoryIndex = index + 1
                     guard resolved.id == suggestion.id, let code = resolved.categoryCode,
                           POIIconResolver.isStructuredCategoryCode(code) else { continue }
                     let key = SuggestionKey(suggestion)
@@ -678,7 +918,7 @@ final class MapSession {
 
     func assignFrequentUsingCurrentLocation() {
         guard frequentAssignment != nil else { return }
-        guard let coordinate = locationService.coordinate else {
+        guard let coordinate = locationService.freshCoordinate else {
             cancelSearchWork()
             if locationService.isDenied {
                 bannerMessage = "定位权限未开启，无法使用当前位置。"
@@ -765,18 +1005,30 @@ final class MapSession {
     }
 
     func planRoutes() {
+        planRoutes(trigger: .request)
+    }
+
+    private func shouldRefreshRoute(at coordinate: CLLocationCoordinate2D) -> Bool {
+        guard let routeRefreshAnchor else { return false }
+        return GeoPoint(routeRefreshAnchor).distance(to: GeoPoint(coordinate)) > 45
+    }
+
+    private func planRoutes(trigger: RouteTrigger) {
         if panel == .navigation {
             stopNavigation()
             panel = .directions
         }
         guard panel == .directions, let destination = selectedPlace else { return }
         cancelRouteWork(clearResults: true)
+        routeTrigger = trigger
+        // Automatic retries inherit any pan or recenter since the original request.
+        if trigger == .request { mayFitResponse = true }
         let token = routeGeneration.value
         let mode = transportMode
         detent = .large
 
         // The visible region is often centered on the destination. It isn't a route origin.
-        guard let origin = locationService.coordinate else {
+        guard let origin = locationService.freshCoordinate else {
             // A later grant can resume planning, but only from a fresh fix.
             routeAwaitingFix = true
             routeError = !locationService.isDenied ? "正在获取当前位置，定位后将自动规划路线。" : "请在系统设置中允许「地图」使用位置。"
@@ -785,17 +1037,17 @@ final class MapSession {
             return
         }
 
-        // Ask Core Location for a fresh navigation-grade fix. A later update
-        // replans only when that fix moves the origin by more than 45 m.
+        // Recheck permission and keep continuous updates running for origin changes.
         locationService.requestFreshFix()
         guard routeGeneration.isCurrent(token) else { return }
-        lastRouteOrigin = origin
+        routeRefreshAnchor = origin
         isPlanningRoute = true
-        mayFitResponse = true
-        let useAMapTransit = mode == .transit && settings.dataSource == .appleMapKit && settings.hasAMapKey
-        let planner = useAMapTransit ? amapTransitProvider : provider
         routeTask = Task { [weak self] in
-            guard let self, self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+            guard let self else { return }
+            if mode == .transit { await self.settings.waitForAMapKey() }
+            guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
+            let useAMapTransit = mode == .transit && self.settings.dataSource == .appleMapKit && self.settings.hasAMapKey
+            let planner = useAMapTransit ? self.amapTransitProvider : self.provider
             do {
                 let planned = try await planner.routes(from: origin, to: destination, mode: mode)
                 guard self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
@@ -818,6 +1070,8 @@ final class MapSession {
                 guard !fallback.succeeded,
                       self.shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return }
                 self.isPlanningRoute = false
+                // Movement must not immediately replay a paused request or its fallback.
+                if MapDataError.shouldPauseLookups(fallback.error ?? error) { self.routeRefreshAnchor = nil }
                 self.showsTransitAssistActions = mode == .transit
                 self.routeError = Self.routeFailureMessage(
                     error: error,
@@ -917,17 +1171,20 @@ final class MapSession {
         showsTransitAssistActions = routes.first?.isETAOnly == true
         transitAssistMessage = routes.first?.sourceLabel
         detent = .large
-        if let plannedOrigin = lastRouteOrigin,
-           let current = locationService.coordinate,
-           panel == .directions,
-           GeoPoint(plannedOrigin).distance(to: GeoPoint(current)) > 45 {
-            planRoutes()
-            return
+        if let current = locationService.freshCoordinate, shouldRefreshRoute(at: current) {
+            // A slow network can let the user move another 45 m on every request.
+            // Allow one catch-up, then show its result until the next 45 m of travel.
+            if routeTrigger != .movement, !locationService.isBackgrounded {
+                planRoutes(trigger: .movement)
+                return
+            }
+            routeRefreshAnchor = current
         }
         if mayFitResponse {
             followMode = .none
             fit(route: selectedRoute ?? routes.first)
         }
+        refreshDrivingETA()
     }
 
     private func fallbackToAMapIfNeeded(
@@ -941,8 +1198,10 @@ final class MapSession {
               !(failure is CancellationError),
               mode != .transit,
               settings.dataSource == .appleMapKit,
-              settings.hasAMapKey,
               CoordinateTransform.isInChina(origin) else { return (false, nil) }
+        await settings.waitForAMapKey()
+        guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id),
+              settings.hasAMapKey else { return (false, nil) }
         do {
             let planned = try await amapTransitProvider.routes(from: origin, to: destination, mode: mode)
             guard shouldApplyRouteResult(token: token, mode: mode, destinationID: destination.id) else { return (true, nil) }
@@ -985,33 +1244,38 @@ final class MapSession {
 
     func selectRoute(_ index: Int) {
         guard panel == .directions, routes.indices.contains(index) else { return }
+        cancelETA()
         selectedRouteIndex = index
         fit(route: routes[index])
+        refreshDrivingETA()
     }
 
     func startNavigation() {
         guard panel == .directions, !isPlanningRoute, let route = selectedRoute, !route.isETAOnly else { return }
-        guard !locationService.isDenied, locationService.coordinate != nil else {
+        guard !locationService.isDenied, locationService.freshCoordinate != nil else {
             planRoutes()
             return
         }
         navigationEngine = NavigationEngine(route: route)
+        tripStart = NavigationEngine.routeGeometry(route).first ?? locationService.coordinate.map(GeoPoint.init)
+        lastAlternativesOrigin = locationService.coordinate.map(GeoPoint.init)
+        nextAlternativesRequest = .distantPast
         panel = .navigation
         detent = .collapsed
         searchResults = selectedPlace.map { [$0] } ?? []
         navigationStepIndex = 0
         navigationProgress = nil
         navigationMapOrientation = .compass
-        navigationPerspective = .threeD
         showNavigationRouteDetails = false
         followMode = .heading
         navigationCameraDistance = NavigationCameraFraming.defaultDistance
         locationService.setNavigating(true, walking: transportMode == .walking)
-        applyNavigationCamera()
         if let coordinate = locationService.coordinate {
             updateNavigationProgress(coordinate: coordinate)
         }
+        applyNavigationCamera(refreshZoom: true, initial: true)
         startNavigationLiveActivity()
+        refreshDrivingETA()
     }
 
     func endNavigation() {
@@ -1024,14 +1288,34 @@ final class MapSession {
 
     private func stopNavigation() {
         guard panel == .navigation else { return }
+        cancelNavigationRequest()
+        cancelAutoReturn()
+        cancelETA()
+        touchingMap = false
+        gesturePanned = false
+        gestureStartCenter = nil
+        deviation = OffRouteDetector()
+        rerouteUnavailable = false
+        drivingHeading = DrivingHeading()
+        motionHeading = nil
+        isNavigationOverview = false
+        overviewRoutes = []
+        overviewEngines.removeAll()
+        overviewAnchor = nil
+        tripStart = nil
+        showTrafficOnly = false
         followMode = .none
         navigationMapOrientation = .compass
-        navigationPerspective = .threeD
         showNavigationRouteDetails = false
         navigationStepIndex = 0
         navigationProgress = nil
         navigationCamera = nil
         navigationEngine = nil
+        lastMatchedPoint = nil
+        autoZoom = NavigationAutoZoom()
+        manualZoomForTrip = false
+        gestureStartDistance = nil
+        zoomDeadline = nil
         mapCameraPitch = 0
         cancelHeadingCamera()
         NavigationLiveActivityManager.shared.end()
@@ -1083,6 +1367,7 @@ final class MapSession {
         searchTask = nil
         suggestionCategoryTask?.cancel()
         suggestionCategoryTask = nil
+        nextSuggestionCategoryIndex = 0
         reverseGeocodeTask?.cancel()
         reverseGeocodeTask = nil
         pendingFrequentCurrentLocation = false
@@ -1096,10 +1381,11 @@ final class MapSession {
     }
 
     private func cancelRouteWork(clearResults: Bool) {
+        cancelETA()
         routeTask?.cancel()
         routeTask = nil
         routeAwaitingFix = false
-        lastRouteOrigin = nil
+        routeRefreshAnchor = nil
         _ = routeGeneration.bump()
         isPlanningRoute = false
         if clearResults {
@@ -1163,23 +1449,31 @@ final class MapSession {
         headingCameraTask = nil
     }
 
-    /// Navigation camera. Heading-up follows compass, then GPS course.
+    /// Navigation camera. Heading-up shares the puck’s motion-aware heading.
     /// The puck is framed in the visible map: lower third when heading-up,
     /// visual center when north-up. Native `.userLocation` cannot apply that offset.
-    private func applyNavigationCamera() {
+    private func applyNavigationCamera(refreshZoom: Bool = false, initial: Bool = false) {
         cancelHeadingCamera()
-        guard panel == .navigation, followMode != .none, !locationService.isBackgrounded else { return }
+        guard panel == .navigation, followMode != .none, !isNavigationOverview,
+              !locationService.isBackgrounded, !touchingMap, gestureStartDistance == nil else { return }
         guard let coordinate = locationService.coordinate else { return }
         mayFitResponse = false
+
+        if refreshZoom, navigationAutoZoomEnabled,
+           let fix = locationService.location, LocationService.isUsable(fix),
+           let progress = navigationProgress,
+           let target = autoZoom.target(mode: transportMode, fix: fix, progress: progress, current: navigationCameraDistance) {
+            if !initial {
+                zoomDeadline = .now + .seconds(target < navigationCameraDistance ? 0.8 : 2.0)
+            }
+            navigationCameraDistance = target
+        }
 
         let heading: CLLocationDirection
         if navigationMapOrientation == .northUp {
             heading = 0
         } else {
-            heading = NavigationHeadingArrow.preferredHeading(
-                compass: locationService.headingDegrees,
-                course: locationService.courseDegrees
-            ) ?? max(mapCameraHeading, 0)
+            heading = navigationHeading ?? max(mapCameraHeading, 0)
         }
 
         let distance = NavigationCameraFraming.clampedDistance(navigationCameraDistance)
@@ -1193,8 +1487,25 @@ final class MapSession {
             bottomInset: mapBottomInset,
             orientation: navigationMapOrientation
         )
-        mapCameraPitch = NavigationArrowPerspective.clampedPitch(framed.pitch)
-        if cameraPosition.camera != framed { cameraPosition = .camera(framed) }
+        guard cameraPosition.camera != framed else { return }
+        updateMapCameraPitch(framed.pitch)
+        // GPS and compass updates can arrive mid-zoom. Keep the original
+        // deadline so a stream of heading callbacks cannot prolong it.
+        if let returningUntil, returningUntil > .now {
+            zoomDeadline = nil
+            let remaining = ContinuousClock.now.duration(to: returningUntil)
+            withAnimation(.easeInOut(duration: max(0, remaining / .seconds(1)))) {
+                cameraPosition = .camera(framed)
+            }
+        } else if let zoomDeadline, zoomDeadline > .now {
+            let remaining = ContinuousClock.now.duration(to: zoomDeadline)
+            withAnimation(.linear(duration: max(0, remaining / .seconds(1)))) {
+                cameraPosition = .camera(framed)
+            }
+        } else {
+            zoomDeadline = nil
+            cameraPosition = .camera(framed)
+        }
     }
 
     /// Frame a selected POI above the sheet. User tracking always uses MapKit's native camera.
@@ -1315,10 +1626,19 @@ final class MapSession {
 
     private func updateNavigationProgress(coordinate: CLLocationCoordinate2D) {
         guard let navigationEngine else { return }
-        let progress = navigationEngine.progress(
+        // Course, zoom and ETA may change while the coordinate is identical.
+        // Only skip the geometry match, never the camera or activity update.
+        let point = GeoPoint(coordinate)
+        guard point != lastMatchedPoint else { return }
+        lastMatchedPoint = point
+        var progress = navigationEngine.progress(
             from: coordinate,
             previousStepIndex: navigationStepIndex
         )
+        if let trafficEstimate, !progress.hasArrived, !progress.isOffRoute {
+            progress.remainingDurationSeconds = trafficEstimate.duration
+                * min(1, progress.remainingDistanceMeters / trafficEstimate.distance)
+        }
         if navigationProgress != progress {
             navigationProgress = progress
         }
@@ -1335,21 +1655,31 @@ final class MapSession {
         )
     }
 
-    private func updateNavigationLiveActivity() {
+    private func updateNavigationLiveActivity(force: Bool = false) {
         guard panel == .navigation else { return }
         NavigationLiveActivityManager.shared.update(
             destinationName: selectedPlace?.name ?? "目的地",
             transportModeTitle: transportMode.title,
-            state: currentLiveActivityState()
+            state: currentLiveActivityState(),
+            force: force
         )
     }
 
     private func currentLiveActivityState() -> NavigationActivityAttributes.ContentState {
         let arrived = navigationProgress?.hasArrived == true
+        if let rerouteStatus, !arrived {
+            // Never present a stale turn or a misleading "0 m" during a detour.
+            return NavigationActivityAttributes.ContentState(
+                maneuverInstruction: "偏离路线，\(rerouteStatus)",
+                maneuverSymbolName: "arrow.triangle.turn.up.right.diamond",
+                distanceToManeuverMeters: -1, remainingTimeSeconds: -1,
+                remainingDistanceMeters: -1, etaText: "—", hasArrived: false
+            )
+        }
         return NavigationLiveActivityFormatting.contentState(
             instruction: currentNavigationStep?.instruction ?? "沿路线继续前行",
             symbolName: currentNavigationStep?.symbolName ?? "arrow.up",
-            distanceToManeuverMeters: navigationProgress?.distanceToManeuverMeters
+            distanceToManeuverMeters: navigationProgress?.nextTurnMeters
                 ?? currentNavigationStep?.distanceMeters
                 ?? 0,
             remainingTimeSeconds: navigationProgress?.remainingDurationSeconds
@@ -1360,5 +1690,306 @@ final class MapSession {
                 ?? 0,
             hasArrived: arrived
         )
+    }
+}
+
+// MARK: - Live guidance requests
+
+extension MapSession {
+    private func cancelETA() {
+        etaTask?.cancel()
+        etaTask = nil
+        trafficEstimate = nil
+        nextETARequest = .distantPast
+    }
+
+    /// The ETA endpoint can't be pinned to a user-selected alternative.
+    /// Only calibrate the preferred Apple route, and only when distance agrees.
+    private func refreshDrivingETA() {
+        guard transportMode == .driving, panel == .directions || panel == .navigation,
+              !isRerouting, !locationService.isBackgrounded, !isPlanningRoute,
+              let route = selectedRoute, route.isPreferredAppleRoute, route.source == .appleMapKit,
+              let apple = provider as? DrivingETAProvider, let destination = selectedPlace,
+              let origin = locationService.freshCoordinate, etaTask == nil, Date() >= nextETARequest,
+              navigationProgress?.hasArrived != true, navigationProgress?.isOffRoute != true else { return }
+        let meters = navigationProgress?.remainingDistanceMeters ?? route.distanceMeters
+        guard meters > 0 else { return }
+        nextETARequest = Date().addingTimeInterval(120)
+        etaTask = Task { [weak self] in
+            defer { if !Task.isCancelled { self?.etaTask = nil } }
+            guard !Task.isCancelled,
+                  let estimate = try? await apple.drivingETA(from: origin, to: destination),
+                  !Task.isCancelled, let self, self.selectedRoute?.id == route.id,
+                  self.selectedPlace?.id == destination.id, estimate.matches(meters) else { return }
+            if self.panel == .directions {
+                self.routes[self.selectedRouteIndex].durationSeconds = estimate.duration
+            } else if self.panel == .navigation, !self.isRerouting,
+                      let current = self.locationService.coordinate {
+                self.trafficEstimate = DrivingETA(distance: meters, duration: estimate.duration)
+                self.lastMatchedPoint = nil
+                self.updateNavigationProgress(coordinate: current)
+                self.updateNavigationLiveActivity()
+            }
+        }
+    }
+
+    private func checkForDeviation() {
+        guard transportMode == .driving, let fix = locationService.location,
+              let progress = navigationProgress else { return }
+        if !progress.isOffRoute || progress.hasArrived {
+            rerouteUnavailable = false
+            if isRerouting { cancelNavigationRequest() }
+        }
+        guard !isRerouting else { return }
+        guard deviation.shouldReplan(fix: fix, progress: progress) else { return }
+        requestNavigationRoutes(from: fix.coordinate, rerouting: true)
+    }
+
+    private func cancelNavigationRequest() {
+        _ = navigationGeneration.bump()
+        navigationRequest?.cancel()
+        navigationRequest = nil
+        isRerouting = false
+    }
+
+    /// Unlike planRoutes(), this keeps the trip, camera preferences, location
+    /// stream and ActivityKit session alive until a usable replacement is ready.
+    private func requestNavigationRoutes(from origin: CLLocationCoordinate2D, rerouting: Bool) {
+        guard panel == .navigation, let destination = selectedPlace, transportMode == .driving else { return }
+        cancelNavigationRequest()
+        let token = navigationGeneration.value
+        let fallback = selectedRoute?.source == .amap && provider.source == .appleMapKit
+        let planner = fallback ? amapTransitProvider : provider
+        isRerouting = rerouting
+        nextAlternativesRequest = Date().addingTimeInterval(60)
+        if rerouting {
+            rerouteUnavailable = false
+            cancelETA()
+            updateNavigationLiveActivity()
+        }
+        navigationRequest = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result: Result<[PlannedRoute], Error>
+            do {
+                let routes = try await planner.routes(from: origin, to: destination, mode: .driving)
+                let valid = routes.filter {
+                    !$0.isETAOnly && $0.mode == .driving && NavigationEngine.routeGeometry($0).count >= 2
+                }
+                guard !valid.isEmpty else { throw MapDataError.noResults }
+                result = .success(valid)
+            } catch {
+                result = .failure(error)
+            }
+            guard let self, !Task.isCancelled, self.navigationGeneration.isCurrent(token),
+                  self.panel == .navigation, self.transportMode == .driving,
+                  self.selectedPlace?.id == destination.id else { return }
+            self.navigationRequest = nil
+            self.isRerouting = false
+            switch result {
+            case .success(var planned):
+                if fallback {
+                    for index in planned.indices { planned[index].sourceLabel = "路线由高德提供" }
+                }
+                self.lastAlternativesOrigin = GeoPoint(origin)
+                if rerouting {
+                    self.routeRefreshAnchor = origin
+                    self.activateNavigationRoute(0, in: planned)
+                } else if self.isNavigationOverview {
+                    self.replaceOverviewAlternatives(planned)
+                }
+            case .failure(let error):
+                if MapDataError.shouldPauseLookups(error) {
+                    self.nextAlternativesRequest = Date().addingTimeInterval(300)
+                    self.deviation.pause(until: self.nextAlternativesRequest)
+                }
+                if rerouting {
+                    self.rerouteUnavailable = true
+                    self.updateNavigationLiveActivity(force: true)
+                }
+            }
+        }
+    }
+
+    private func activateNavigationRoute(_ index: Int, in planned: [PlannedRoute]) {
+        guard planned.indices.contains(index), let current = locationService.coordinate else { return }
+        cancelNavigationRequest()
+        cancelETA()
+        deviation.resetSamples()
+        rerouteUnavailable = false
+        overviewEngines.removeAll()
+        autoZoom = NavigationAutoZoom()
+        routes = planned
+        selectedRouteIndex = index
+        navigationEngine = NavigationEngine(route: planned[index])
+        navigationStepIndex = 0
+        navigationProgress = nil
+        lastMatchedPoint = nil
+        updateNavigationProgress(coordinate: current)
+        if isNavigationOverview {
+            rebuildOverview(at: current)
+            fitOverview()
+        } else {
+            applyNavigationCamera(refreshZoom: true)
+        }
+        updateNavigationLiveActivity(force: true)
+        refreshDrivingETA()
+    }
+}
+
+// MARK: - Navigation overview
+
+struct NavigationOverviewRoute: Identifiable {
+    let id: Int
+    let name: String
+    let points: [GeoPoint]
+    let trafficSections: [TrafficSection]
+    let duration: TimeInterval
+    let distance: CLLocationDistance
+
+    // Prefer the current route on shared stretches. The cards remain usable
+    // when several alternatives coincide at the current zoom level.
+    static func nearest(to coordinate: CLLocationCoordinate2D, within radius: Double,
+                        routes: [Self], selected: Int) -> Int? {
+        var best: Int?
+        var closest = radius
+        for route in routes {
+            let meters = NavigationEngine.distance(from: coordinate, to: route.points)
+            if meters < closest || (route.id == selected && meters == closest) {
+                best = route.id
+                closest = meters
+            }
+        }
+        return best
+    }
+}
+
+extension MapSession {
+    func toggleNavigationOverview() {
+        guard panel == .navigation else { return }
+        if isNavigationOverview {
+            returnToCurrentLocation()
+            return
+        }
+        guard let current = locationService.coordinate else {
+            locationService.requestFreshFix()
+            bannerMessage = "正在获取当前位置…"
+            return
+        }
+        cancelHeadingCamera()
+        cancelAutoReturn()
+        zoomDeadline = nil
+        followMode = .none
+        isNavigationOverview = true
+        overviewManuallyMoved = false
+        rebuildOverview(at: current)
+        fitOverview()
+        requestAlternativesIfNeeded(at: current)
+    }
+
+    func chooseNavigationRoute(_ index: Int) {
+        guard isNavigationOverview, !isRerouting, !showTrafficOnly, panel == .navigation,
+              index != selectedRouteIndex, routes.indices.contains(index),
+              overviewRoutes.contains(where: { $0.id == index }) else { return }
+        guard let current = locationService.freshCoordinate else {
+            locationService.requestFreshFix()
+            bannerMessage = "定位更新后请重新选择路线。"
+            return
+        }
+        let candidate = overviewEngines[index] ?? NavigationEngine(route: routes[index])
+        let match = candidate.progress(from: current, previousStepIndex: 0)
+        guard canJoin(match) else {
+            rebuildOverview(at: current)
+            requestAlternativesIfNeeded(at: current)
+            bannerMessage = "已驶过分岔口，正在检查可用路线。"
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.35)) {
+            activateNavigationRoute(index, in: routes)
+        }
+    }
+
+    private func canJoin(_ progress: NavigationProgress) -> Bool {
+        !progress.hasArrived && (progress.distanceOffRouteMeters ?? .infinity) <= OffRouteDetector.minimumDeviation
+    }
+
+    private func updateOverviewIfNeeded(_ current: CLLocationCoordinate2D) {
+        guard let overviewAnchor, overviewAnchor.distance(to: GeoPoint(current)) >= 30
+                || (navigationProgress?.hasArrived == true && overviewRoutes.count > 1) else { return }
+        rebuildOverview(at: current)
+        requestAlternativesIfNeeded(at: current)
+    }
+
+    private func requestAlternativesIfNeeded(at coordinate: CLLocationCoordinate2D) {
+        guard transportMode == .driving, navigationRequest == nil, !locationService.isBackgrounded,
+              navigationProgress?.isOffRoute != true, navigationProgress?.hasArrived != true,
+              Date() >= nextAlternativesRequest, let lastAlternativesOrigin,
+              lastAlternativesOrigin.distance(to: GeoPoint(coordinate)) >= (overviewRoutes.count < 2 ? 100 : 500)
+        else { return }
+        requestNavigationRoutes(from: coordinate, rerouting: false)
+    }
+
+    private func replaceOverviewAlternatives(_ planned: [PlannedRoute]) {
+        guard let active = selectedRoute, let current = locationService.coordinate,
+              let selected = overviewRoutes.first(where: { $0.id == selectedRouteIndex }) else { return }
+        var options = [active]
+        for var candidate in planned {
+            let engine = NavigationEngine(route: candidate)
+            let progress = engine.progress(from: current, previousStepIndex: 0)
+            guard canJoin(progress) else { continue }
+            let points = engine.remainingGeometry(at: progress)
+            // A new request often returns the same route with a new origin and ID.
+            let strideSize = max(1, points.count / 16)
+            if abs(progress.remainingDistanceMeters - selected.distance) < max(50, selected.distance * 0.02),
+               stride(from: 0, to: points.count, by: strideSize).allSatisfy({
+                   NavigationEngine.distance(from: points[$0].coordinate, to: selected.points) < 25
+               }) { continue }
+            if options.contains(where: { $0.id == candidate.id }) { candidate.id += "-alternate" }
+            options.append(candidate)
+        }
+        overviewEngines.removeAll()
+        routes = options
+        selectedRouteIndex = 0
+        rebuildOverview(at: current)
+        fitOverview()
+    }
+
+    private func rebuildOverview(at current: CLLocationCoordinate2D) {
+        overviewAnchor = GeoPoint(current)
+        overviewRoutes = routes.indices.compactMap { index in
+            let route = routes[index]
+            let active = index == selectedRouteIndex
+            guard !route.isETAOnly, route.mode == transportMode else { return nil }
+            if !active, overviewEngines[index] == nil {
+                overviewEngines[index] = NavigationEngine(route: route)
+            }
+            guard let engine = active ? navigationEngine : overviewEngines[index] else { return nil }
+            let progress = active ? navigationProgress : engine.progress(from: current, previousStepIndex: 0)
+            guard let progress, active || (navigationProgress?.hasArrived != true && canJoin(progress)) else { return nil }
+            let points = engine.remainingGeometry(at: progress)
+            return NavigationOverviewRoute(id: index, name: route.name, points: points,
+                                           trafficSections: active ? engine.remainingTraffic(on: points) : [],
+                                           duration: progress.remainingDurationSeconds,
+                                           distance: progress.remainingDistanceMeters)
+        }
+    }
+
+    private func fitOverview() {
+        guard isNavigationOverview, !overviewManuallyMoved, !touchingMap, gestureStartDistance == nil,
+              !locationService.isBackgrounded else { return }
+        var rect = MKMapRect.null
+        func include(_ point: GeoPoint) {
+            guard CLLocationCoordinate2DIsValid(point.coordinate) else { return }
+            let mapPoint = MKMapPoint(point.coordinate)
+            rect = rect.union(MKMapRect(x: mapPoint.x, y: mapPoint.y, width: 1, height: 1))
+        }
+        if let tripStart { include(tripStart) }
+        if let end = selectedPlace?.point { include(end) }
+        if let fix = locationService.coordinate {
+            include(GeoPoint(selectedRoute?.usesGCJGeometry == true ? CoordinateTransform.wgs84ToGcj02(fix) : fix))
+        }
+        for route in overviewRoutes { route.points.forEach(include) }
+        guard !rect.isNull else { return }
+        let padded = rect.insetBy(dx: -max(650, rect.width * 0.2), dy: -max(650, rect.height * 0.2))
+        withAnimation(.easeInOut(duration: 0.7)) { cameraPosition = .rect(padded) }
     }
 }

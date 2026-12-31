@@ -5,6 +5,43 @@ import XCTest
 final class NavigationEngineTests: XCTestCase {
     private let hangzhouWGS = CLLocationCoordinate2D(latitude: 30.3195, longitude: 120.1410)
 
+    func testDetectorRequiresIndependentAccurateMovingFixesAndHonorsCooldown() {
+        var detector = OffRouteDetector()
+        var progress = NavigationProgress(stepIndex: 0, distanceToManeuverMeters: 1_000,
+                                          remainingDistanceMeters: 3_000, remainingDurationSeconds: 150,
+                                          hasArrived: false, isOffRoute: true, distanceOffRouteMeters: 60)
+        func feed(_ second: Int, accuracy: Double = 5, moving: Bool = true) -> Bool {
+            let coordinate = MapSession.coordinate(hangzhouWGS, movedMeters: moving ? Double(second * 10) : 0,
+                                                  bearingDegrees: 0)
+            let fix = CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: accuracy,
+                                 verticalAccuracy: 5, timestamp: Date(timeIntervalSince1970: Double(second)))
+            return detector.shouldReplan(fix: fix, progress: progress)
+        }
+        for i in 0...3 { XCTAssertFalse(feed(i, moving: false)) }
+        for i in 4...7 { XCTAssertFalse(feed(i, accuracy: 32)) }
+        XCTAssertFalse(feed(8))
+        XCTAssertFalse(feed(8))
+        XCTAssertFalse(feed(9))
+        XCTAssertFalse(feed(16))
+        XCTAssertFalse(feed(17))
+        XCTAssertTrue(feed(18))
+        for i in 19...42 { XCTAssertFalse(feed(i)) }
+        XCTAssertFalse(feed(43))
+        XCTAssertFalse(feed(44))
+        XCTAssertTrue(feed(45))
+        progress.hasArrived = true
+        for i in 80...83 { XCTAssertFalse(feed(i)) }
+    }
+
+    func testKnownDatumCannotSnapDetourBackOntoParallelRoute() {
+        var route = sampleRoute(usingGCJ: false)
+        route.usesGCJGeometry = false
+        let shifted = CoordinateTransform.wgs84ToGcj02(route.coordinates[0].coordinate)
+        let progress = NavigationEngine(route: route).progress(from: shifted, previousStepIndex: 0)
+        XCTAssertGreaterThan(progress.distanceOffRouteMeters ?? 0, 200)
+        XCTAssertTrue(progress.isOffRoute)
+    }
+
     func testStepsAdvanceAndRemainingValuesFallAsUserMoves() {
         let route = sampleRoute(usingGCJ: false)
         let start = NavigationEngine.progress(along: route, from: route.coordinates[0].coordinate, previousStepIndex: 0)
@@ -30,6 +67,37 @@ final class NavigationEngineTests: XCTestCase {
         )
         XCTAssertGreaterThanOrEqual(nearTurn.stepIndex, 2)
         XCTAssertLessThan(nearTurn.remainingDistanceMeters, mid.remainingDistanceMeters)
+    }
+
+    func testWalkingZoomWaitsUntilWePassTheAnnouncedTurn() {
+        var route = sampleRoute(usingGCJ: false)
+        route.mode = .walking
+        let engine = NavigationEngine(route: route)
+        var zoom = NavigationAutoZoom()
+        var scale = 600.0
+        var index = 0
+        func move(_ latitude: Double, _ longitude: Double, at time: Double) {
+            let fix = CLLocation(coordinate: .init(latitude: latitude, longitude: longitude), altitude: 0,
+                                 horizontalAccuracy: 5, verticalAccuracy: 6, course: 0, speed: 1.4,
+                                 timestamp: Date(timeIntervalSince1970: time))
+            let progress = engine.progress(from: fix.coordinate, previousStepIndex: index)
+            index = progress.stepIndex
+            scale = zoom.target(mode: .walking, fix: fix, progress: progress, current: scale) ?? scale
+        }
+        move(30.3232, 120.1410, at: 0)
+        XCTAssertEqual(index, 1)
+        move(30.3233, 120.1410, at: 8)
+        XCTAssertEqual(index, 2, "The banner still advances before the turn")
+        let approachScale = scale
+        XCTAssertEqual(approachScale, 266, accuracy: 1)
+        move(30.3234, 120.1410, at: 16)
+        // 266 to 250 m is inside the 8% deadband. Keep the close scale.
+        XCTAssertEqual(scale, approachScale, "The junction is still 11 metres ahead")
+        move(30.3235, 120.14101, at: 24)
+        move(30.3235, 120.14103, at: 26)
+        XCTAssertEqual(scale, approachScale)
+        move(30.3235, 120.14106, at: 28)
+        XCTAssertGreaterThan(scale, 500)
     }
 
     func testArrivalIsDetectedAtDestination() {
@@ -111,6 +179,65 @@ final class NavigationEngineTests: XCTestCase {
         XCTAssertEqual(missing.stepIndex, 0)
         XCTAssertFalse(missing.hasArrived)
         XCTAssertEqual(missing.remainingDistanceMeters, route.distanceMeters)
+    }
+
+    func testDistantProjectionOntoDestinationDoesNotFinishOrSkipTurns() {
+        for useGCJ in [false, true] {
+            let route = sampleRoute(usingGCJ: useGCJ)
+            let engine = NavigationEngine(route: route)
+            let beyondEnd = CLLocationCoordinate2D(latitude: 30.3235, longitude: 120.1600)
+            let lost = engine.progress(from: beyondEnd, previousStepIndex: 1)
+            XCTAssertFalse(lost.hasArrived)
+            XCTAssertEqual(lost.stepIndex, 1)
+            XCTAssertGreaterThan(lost.remainingDistanceMeters, 500)
+            XCTAssertGreaterThan(lost.distanceToManeuverMeters, 0)
+            XCTAssertGreaterThan(lost.remainingDurationSeconds, 0)
+            let recovered = engine.progress(
+                from: .init(latitude: 30.3235, longitude: 120.1410), previousStepIndex: lost.stepIndex
+            )
+            XCTAssertEqual(recovered.stepIndex, 2)
+            XCTAssertFalse(recovered.hasArrived)
+            let end = CLLocationCoordinate2D(latitude: 30.3235, longitude: 120.1470)
+            XCTAssertTrue(engine.progress(from: end, previousStepIndex: recovered.stepIndex).hasArrived)
+        }
+    }
+
+    func testArrivalRequiresProximityEvenForShortRoutesAndLateralOffsets() {
+        var route = sampleRoute(usingGCJ: false)
+        let destination = route.coordinates.last!
+        let engine = NavigationEngine(route: route)
+        let besideEnd = GeoPoint(latitude: destination.latitude + 0.0005, longitude: destination.longitude)
+        let near = engine.progress(from: besideEnd.coordinate, previousStepIndex: 3)
+        XCTAssertFalse(near.hasArrived)
+        XCTAssertGreaterThan(near.remainingDistanceMeters, NavigationEngine.arrivalDistanceMeters)
+        XCTAssertGreaterThan(near.distanceToManeuverMeters, 0)
+        route.coordinates = [GeoPoint(latitude: destination.latitude - 0.0001, longitude: destination.longitude), destination]
+        route.steps = []
+        let short = NavigationEngine(route: route)
+        let far = short.progress(from: hangzhouWGS, previousStepIndex: 0)
+        XCTAssertFalse(far.hasArrived)
+        XCTAssertGreaterThan(far.remainingDistanceMeters, 100)
+        XCTAssertTrue(short.progress(from: route.coordinates[0].coordinate, previousStepIndex: 0).hasArrived)
+    }
+
+    func testLongRouteProjectsAcrossBlockEdgesAndKeepsFirstVisitOnLoops() {
+        var route = sampleRoute(usingGCJ: false)
+        let points = (0...192).map { index in
+            GeoPoint(latitude: 37.32, longitude: -122.1 + Double(index) * 0.0001)
+        }
+        route.coordinates = points + points.dropLast().reversed()
+        route.steps = []
+        let engine = NavigationEngine(route: route)
+        let segment = points[0].distance(to: points[1])
+        for index in [0, 63, 64, 65, 127, 128, 191] {
+            let halfway = CLLocationCoordinate2D(
+                latitude: points[index].latitude + 0.00002,
+                longitude: points[index].longitude + 0.00005
+            )
+            let result = engine.progress(from: halfway, previousStepIndex: 0)
+            XCTAssertEqual(result.remainingDistanceMeters, (384 - Double(index) - 0.5) * segment, accuracy: 0.02)
+            XCTAssertFalse(result.hasArrived)
+        }
     }
 
     func testSelectedRouteStrokeStaysOpaqueWithUnchangedWidth() {

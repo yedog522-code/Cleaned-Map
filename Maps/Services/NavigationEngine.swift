@@ -7,6 +7,14 @@ struct NavigationProgress: Equatable {
     var remainingDistanceMeters: Double
     var remainingDurationSeconds: Double
     var hasArrived: Bool
+    var isOffRoute: Bool = false
+    /// The matcher can advance before the user physically passes the junction.
+    var distanceToAnnouncedTurnMeters: Double? = nil
+    var distanceOffRouteMeters: Double? = nil
+    var segmentIndex: Int = 0
+    var segmentFraction: Double = 0
+
+    var nextTurnMeters: Double { distanceToAnnouncedTurnMeters ?? distanceToManeuverMeters }
 }
 
 /// Matches a live location fix to a planned route and produces turn-by-turn progress.
@@ -23,6 +31,7 @@ struct NavigationEngine {
     private let route: PlannedRoute
     private let geometry: [GeoPoint]
     private let segmentLengths: [Double]
+    private let blocks: [SegmentBlock]
     private let ends: [Double]
 
     init(route: PlannedRoute) {
@@ -31,7 +40,9 @@ struct NavigationEngine {
         geometry = points
         let lengths = zip(points, points.dropFirst()).map { $0.distance(to: $1) }
         segmentLengths = lengths
-        ends = Self.stepEndDistances(route: route, geometry: points, segmentLengths: lengths)
+        let blocks = Self.segmentBlocks(points: points, lengths: lengths)
+        self.blocks = blocks
+        ends = Self.stepEndDistances(route: route, geometry: points, segmentLengths: lengths, blocks: blocks)
     }
 
     static func progress(
@@ -51,21 +62,35 @@ struct NavigationEngine {
             return Self.fallbackProgress(route: route, user: user, previousStepIndex: previousStepIndex)
         }
         let lastIndex = max(route.steps.count - 1, 0)
-        var stepIndex = Self.currentStepIndex(along: snap.distanceAlong, ends: ends, lastIndex: lastIndex)
-        if route.steps.indices.contains(previousStepIndex) {
-            stepIndex = max(stepIndex, previousStepIndex)
-        }
-        stepIndex = min(max(stepIndex, 0), lastIndex)
-
         let remaining = max(0, snap.routeLength - snap.distanceAlong)
         let destination = geometry.last?.coordinate ?? aligned
         let distanceToDestination = GeoPoint(aligned).distance(to: GeoPoint(destination))
-        let arrived = remaining <= Self.arrivalDistanceMeters
-            || (distanceToDestination <= Self.arrivalDistanceMeters && snap.distanceAlong >= snap.routeLength * 0.8)
+        // A projection clamps to the last vertex even kilometers beyond the route.
+        // Require both physical proximity and progress to avoid early arrival on loops.
+        let nearEnd = remaining <= Self.arrivalDistanceMeters
+        let arrived = distanceToDestination <= Self.arrivalDistanceMeters
+            && (nearEnd || snap.distanceAlong >= snap.routeLength * 0.8)
 
+        let previous = route.steps.indices.contains(previousStepIndex) ? previousStepIndex : 0
+        let offRoute = snap.distanceOff > (route.mode == .driving ? OffRouteDetector.minimumDeviation : Self.datumSwitchAlignedOnRouteMeters) || (nearEnd && !arrived)
+        // Advancing is monotonic. A bad fix must not permanently skip a turn.
+        let stepIndex = offRoute ? previous : max(previous, Self.currentStepIndex(
+            along: snap.distanceAlong, ends: ends, lastIndex: lastIndex
+        ))
         let maneuverEnd = ends.indices.contains(stepIndex) ? ends[stepIndex] : snap.routeLength
-        let distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
-        let remainingDistance = arrived ? 0 : remaining
+        var announcedTurn: Double?
+        if !arrived, !offRoute, ends.indices.contains(stepIndex - 1) {
+            let ahead = ends[stepIndex - 1] - snap.distanceAlong
+            if ahead > 0, ahead <= Self.maneuverAdvanceMeters { announcedTurn = ahead }
+        }
+        var distanceToManeuver = arrived ? 0 : max(0, maneuverEnd - snap.distanceAlong)
+        var remainingDistance = arrived ? 0 : remaining
+        if offRoute {
+            // Estimate distance back to the pending maneuver, then include the remaining legs.
+            let point = route.steps.indices.contains(stepIndex) ? route.steps[stepIndex].point : nil
+            distanceToManeuver = max(distanceToManeuver, point.map { GeoPoint(aligned).distance(to: $0) } ?? snap.distanceOff)
+            remainingDistance = max(distanceToDestination, distanceToManeuver + snap.routeLength - maneuverEnd)
+        }
         let remainingDuration = arrived ? 0 : Self.remainingDurationSeconds(
             route: route,
             remainingDistance: remainingDistance,
@@ -77,23 +102,69 @@ struct NavigationEngine {
             distanceToManeuverMeters: distanceToManeuver,
             remainingDistanceMeters: remainingDistance,
             remainingDurationSeconds: remainingDuration,
-            hasArrived: arrived
+            hasArrived: arrived,
+            isOffRoute: offRoute,
+            distanceToAnnouncedTurnMeters: announcedTurn,
+            distanceOffRouteMeters: snap.distanceOff,
+            segmentIndex: snap.segmentIndex,
+            segmentFraction: snap.fraction
         )
     }
 
     private func alignedSnap(_ user: CLLocationCoordinate2D) -> (CLLocationCoordinate2D, RouteSnap) {
-        let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths)
+        // Do not re-interpret a genuine detour as a datum switch when a
+        // parallel road happens to sit one China coordinate offset away.
+        if let gcj = route.usesGCJGeometry {
+            let fix = gcj ? CoordinateTransform.wgs84ToGcj02(user) : user
+            return (fix, Self.snap(fix, onto: geometry, segmentLengths: segmentLengths, blocks: blocks))
+        }
+        let raw = Self.snap(user, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
         // A datum switch is forbidden near the raw route. Reuse the projection in that common case.
         guard raw.distanceOff > Self.datumSwitchRawOffRouteMeters,
               CoordinateTransform.isInChina(user) else { return (user, raw) }
         var best = (user, raw)
         for candidate in [CoordinateTransform.wgs84ToGcj02(user), CoordinateTransform.gcj02ToWgs84(user)] {
-            let projected = Self.snap(candidate, onto: geometry, segmentLengths: segmentLengths)
+            let projected = Self.snap(candidate, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
             if projected.distanceOff + 1 < best.1.distanceOff { best = (candidate, projected) }
         }
         guard best.1.distanceOff < Self.datumSwitchAlignedOnRouteMeters,
               best.1.distanceOff + 100 < raw.distanceOff else { return (user, raw) }
         return best
+    }
+
+    func remainingGeometry(at progress: NavigationProgress) -> [GeoPoint] {
+        let i = progress.segmentIndex
+        guard geometry.indices.contains(i + 1), i >= 0 else { return geometry }
+        let a = geometry[i], b = geometry[i + 1]
+        let start = GeoPoint(
+            latitude: a.latitude + (b.latitude - a.latitude) * progress.segmentFraction,
+            longitude: a.longitude + (b.longitude - a.longitude) * progress.segmentFraction
+        )
+        return [start] + geometry[(i + 1)...]
+    }
+
+    /// TMC coordinates share the route's datum. Only color sections we can
+    /// locate on the remaining line so an overview never redraws the past trip.
+    func remainingTraffic(on remaining: [GeoPoint]) -> [TrafficSection] {
+        guard !route.trafficSections.isEmpty, remaining.count > 1 else { return [] }
+        let vertices = Set(remaining.dropFirst())
+        return route.trafficSections.compactMap { section in
+            guard let start = section.coordinates.firstIndex(where: vertices.contains) else { return nil }
+            var points = Array(section.coordinates[start...])
+            if points.first == remaining[1], start > 0 {
+                points.insert(remaining[0], at: 0)
+            }
+            guard points.count >= 2 else { return nil }
+            return TrafficSection(id: section.id, status: section.status, coordinates: points)
+        }
+    }
+
+    static func distance(from point: CLLocationCoordinate2D, to line: [GeoPoint]) -> Double {
+        var nearest = Double.infinity
+        for index in line.indices.dropLast() {
+            nearest = min(nearest, project(point, onto: line[index], line[index + 1]).distance)
+        }
+        return nearest
     }
 
     static func routeGeometry(_ route: PlannedRoute) -> [GeoPoint] {
@@ -155,7 +226,8 @@ struct NavigationEngine {
     private static func stepEndDistances(
         route: PlannedRoute,
         geometry: [GeoPoint],
-        segmentLengths: [Double]
+        segmentLengths: [Double],
+        blocks: [SegmentBlock]
     ) -> [Double] {
         guard !route.steps.isEmpty, let first = geometry.first else { return [] }
         // AMap step endpoints are usually vertices. Preserve the first visit on loops.
@@ -176,7 +248,7 @@ struct NavigationEngine {
                 if let exact = vertices[point] {
                     end = exact
                 } else {
-                    let snapped = snap(point.coordinate, onto: geometry, segmentLengths: segmentLengths)
+                    let snapped = snap(point.coordinate, onto: geometry, segmentLengths: segmentLengths, blocks: blocks)
                     if snapped.distanceOff < 80 { end = snapped.distanceAlong }
                 }
             }
@@ -205,31 +277,95 @@ struct NavigationEngine {
         var distanceAlong: Double
         var distanceOff: Double
         var routeLength: Double
+        var segmentIndex = 0
+        var fraction = 0.0
+    }
+
+    /// Consecutive segments share a bounding box and a starting distance. Skipping
+    /// a box never changes the order of projections or the first match on a loop.
+    private struct SegmentBlock {
+        let indices: Range<Int>
+        let startDistance: Double
+        var endDistance: Double
+        var south: Double
+        var north: Double
+        var west: Double
+        var east: Double
+
+        func canMatch(_ point: CLLocationCoordinate2D, within meters: Double) -> Bool {
+            let dy = max(south - point.latitude, point.latitude - north)
+            if dy * 111_132.92 > meters { return false }
+            let dx = max(west - point.longitude, point.longitude - east)
+            if dx <= 0 { return true }
+            // Lower bound for project() at any mean latitude in this block.
+            let latitude = max(abs(south), abs(north), abs(point.latitude))
+            let scale = max(0, 111_412.84 * cos(latitude * .pi / 180) - 93.5)
+            return dx * scale <= meters
+        }
+    }
+
+    private static func segmentBlocks(points: [GeoPoint], lengths: [Double]) -> [SegmentBlock] {
+        let size = 64
+        var traveled = 0.0
+        var blocks: [SegmentBlock] = []
+        for start in stride(from: 0, to: lengths.count, by: size) {
+            let first = points[start]
+            let indices = start..<min(start + size, lengths.count)
+            var block = SegmentBlock(
+                indices: indices, startDistance: traveled, endDistance: traveled,
+                south: first.latitude, north: first.latitude, west: first.longitude, east: first.longitude
+            )
+            for index in indices {
+                let point = points[index + 1]
+                block.south = min(block.south, point.latitude)
+                block.north = max(block.north, point.latitude)
+                block.west = min(block.west, point.longitude)
+                block.east = max(block.east, point.longitude)
+                traveled += lengths[index]
+            }
+            block.endDistance = traveled
+            blocks.append(block)
+        }
+        return blocks
     }
 
     private static func snap(
-        _ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint], segmentLengths: [Double]
+        _ coordinate: CLLocationCoordinate2D, onto points: [GeoPoint], segmentLengths: [Double], blocks: [SegmentBlock]
     ) -> RouteSnap {
         guard points.count >= 2 else {
             let off = points.first.map { GeoPoint(coordinate).distance(to: $0) } ?? .greatestFiniteMagnitude
             return RouteSnap(distanceAlong: 0, distanceOff: off, routeLength: 0)
         }
 
+        // Sample one segment per block for an upper bound, even late in the trip.
+        var cutoff = CLLocationDistance.greatestFiniteMagnitude
+        if blocks.count > 1 {
+            for block in blocks {
+                let i = block.indices.lowerBound
+                cutoff = min(cutoff, project(coordinate, onto: points[i], points[i + 1]).distance)
+            }
+        }
         var bestOff = CLLocationDistance.greatestFiniteMagnitude
         var bestAlong = 0.0
-        var traveled = 0.0
-        for index in 0..<(points.count - 1) {
-            let start = points[index]
-            let end = points[index + 1]
-            let segment = segmentLengths[index]
-            let projection = project(coordinate, onto: start, end)
-            if projection.distance < bestOff {
-                bestOff = projection.distance
-                bestAlong = traveled + segment * projection.t
+        var bestIndex = 0
+        var fraction = 0.0
+        for block in blocks {
+            guard block.canMatch(coordinate, within: min(bestOff, cutoff) + 0.001) else { continue }
+            var traveled = block.startDistance
+            for index in block.indices {
+                let segment = segmentLengths[index]
+                let projection = project(coordinate, onto: points[index], points[index + 1])
+                if projection.distance < bestOff {
+                    bestOff = projection.distance
+                    bestAlong = traveled + segment * projection.t
+                    bestIndex = index
+                    fraction = projection.t
+                }
+                traveled += segment
             }
-            traveled += segment
         }
-        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: traveled)
+        return RouteSnap(distanceAlong: bestAlong, distanceOff: bestOff, routeLength: blocks.last?.endDistance ?? 0,
+                         segmentIndex: bestIndex, fraction: fraction)
     }
 
     private static func project(
@@ -249,5 +385,50 @@ struct NavigationEngine {
         let dx = px - t * bx
         let dy = py - t * by
         return (t, hypot(dx, dy))
+    }
+}
+
+// Use GPS time for debounce. Repeated callbacks, stale batches and poor
+// horizontal accuracy cannot substitute for independent off-route fixes.
+struct OffRouteDetector {
+    static let minimumDeviation: Double = 45
+    static let cooldown: TimeInterval = 25
+    private var first: CLLocation?
+    private var lastTime: Date?
+    private var count = 0
+    private var retryAfter = Date.distantPast
+
+    mutating func resetSamples() {
+        first = nil
+        lastTime = nil
+        count = 0
+    }
+
+    mutating func pause(until date: Date) {
+        retryAfter = max(retryAfter, date)
+        resetSamples()
+    }
+
+    mutating func shouldReplan(fix: CLLocation, progress: NavigationProgress) -> Bool {
+        let time = fix.timestamp
+        guard time >= retryAfter, !progress.hasArrived,
+              let distance = progress.distanceOffRouteMeters, distance.isFinite,
+              (0...35).contains(fix.horizontalAccuracy),
+              distance > max(Self.minimumDeviation, 2 * fix.horizontalAccuracy) else {
+            resetSamples()
+            return false
+        }
+        if let lastTime {
+            let interval = time.timeIntervalSince(lastTime)
+            if interval < 0.5 { return false }
+            if interval > 6 { resetSamples() }
+        }
+        if first == nil { first = fix }
+        lastTime = time
+        count += 1
+        guard let first, count >= 3, time.timeIntervalSince(first.timestamp) >= 2,
+              fix.distance(from: first) >= max(8, fix.horizontalAccuracy) else { return false }
+        pause(until: time.addingTimeInterval(Self.cooldown))
+        return true
     }
 }

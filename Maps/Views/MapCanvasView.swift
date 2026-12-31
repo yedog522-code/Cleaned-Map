@@ -43,8 +43,28 @@ enum MapCompassLayout {
 struct MapCanvasView: View {
     @Bindable var session: MapSession
     @Namespace private var mapScope
+    @GestureState private var dragging = false
+    @GestureState private var pinching = false
+    @GestureState private var rotating = false
 
     var body: some View {
+        MapReader { proxy in
+            canvas
+                .simultaneousGesture(SpatialTapGesture().onEnded { event in
+                    session.dismissKeyboard()
+                    guard session.isNavigationOverview, !session.showTrafficOnly,
+                          let coordinate = proxy.convert(event.location, from: .local),
+                          let edge = proxy.convert(CGPoint(x: event.location.x + 22, y: event.location.y), from: .local),
+                          let index = NavigationOverviewRoute.nearest(
+                            to: coordinate, within: GeoPoint(coordinate).distance(to: GeoPoint(edge)),
+                            routes: session.overviewRoutes, selected: session.selectedRouteIndex
+                          ) else { return }
+                    session.chooseNavigationRoute(index)
+                })
+        }
+    }
+
+    private var canvas: some View {
         Map(position: $session.cameraPosition, interactionModes: .all, scope: mapScope) {
             if session.panel == .navigation {
                 UserAnnotation { userLocation in
@@ -58,6 +78,9 @@ struct MapCanvasView: View {
                 UserAnnotation()
             }
 
+            if session.isNavigationOverview, let start = session.tripStart {
+                Marker("起点", systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
+            }
             ForEach(session.searchResults) { place in
                 Marker(place.name, coordinate: place.coordinate)
                     .tint(place.id == session.selectedPlace?.id ? MapsTheme.pin : MapsTheme.blue)
@@ -68,10 +91,16 @@ struct MapCanvasView: View {
                     .tint(MapsTheme.pin)
             }
 
-            RouteOverlays(
-                routes: session.routes,
-                selectedRouteIndex: session.selectedRouteIndex
-            )
+            if session.isNavigationOverview {
+                if !session.showTrafficOnly {
+                    OverviewOverlays(routes: session.overviewRoutes, selected: session.selectedRouteIndex)
+                }
+            } else {
+                RouteOverlays(
+                    routes: session.panel == .navigation ? session.selectedRoute.map { [$0] } ?? [] : session.routes,
+                    selectedRouteIndex: session.panel == .navigation ? 0 : session.selectedRouteIndex
+                )
+            }
         }
         // Map keeps the UserAnnotation created on first appearance. Recreate it
         // when navigation starts so the directional arrow replaces the home dot.
@@ -89,17 +118,27 @@ struct MapCanvasView: View {
         // otherwise the compass stays at 北 and a tap cannot reset the heading.
         .mapScope(mapScope)
         .safeAreaPadding(.bottom, session.mapBottomInset)
+        .safeAreaPadding(.top, session.isNavigationOverview ? session.mapTopInset : 0)
         .onMapCameraChange(frequency: .continuous) { context in
-            session.updateMapCamera(context.camera)
+            session.updateMapCamera(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
         }
         .onMapCameraChange(frequency: .onEnd) { context in
             guard CLLocationCoordinate2DIsValid(context.region.center) else { return }
             session.visibleRegion = context.region
-            if session.cameraPosition.positionedByUser { session.userDidPanMap() }
+            session.finishMapCameraChange(context.camera, positionedByUser: session.cameraPosition.positionedByUser)
         }
-        .simultaneousGesture(TapGesture().onEnded {
-            session.dismissKeyboard()
-        })
+        .simultaneousGesture(DragGesture(minimumDistance: 3).updating($dragging) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .simultaneousGesture(MagnifyGesture().updating($pinching) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .simultaneousGesture(RotateGesture().updating($rotating) { _, value, _ in
+            value = true
+        }, isEnabled: session.panel == .navigation)
+        .onChange(of: [dragging, pinching, rotating]) { _, states in
+            session.mapGestureChanged(active: states.contains(true), panned: dragging)
+        }
     }
 }
 
@@ -111,9 +150,9 @@ private struct NavigationHeadingArrowView: View {
 
     var body: some View {
         // Subscribe here so heading and pitch changes only invalidate the arrow.
-        let heading = NavigationHeadingArrow.preferredHeading(
-            compass: compass ?? session.locationService.headingDegrees,
-            course: course ?? session.locationService.courseDegrees
+        let heading = session.motionHeading ?? NavigationHeadingArrow.preferredHeading(
+            compass: session.locationService.headingDegrees ?? compass,
+            course: session.locationService.courseDegrees ?? course
         )
         let rotation = NavigationHeadingArrow.rotationDegrees(
             userHeading: heading,
@@ -177,6 +216,52 @@ private struct NavigationArrowGroundPerspective: GeometryEffect {
     }
 }
 
+private struct OverviewOverlays: MapContent {
+    let routes: [NavigationOverviewRoute]
+    let selected: Int
+
+    var body: some MapContent {
+        ForEach(routes) { route in
+            if route.points.count >= 2 {
+                MapPolyline(coordinates: route.points.map(\.coordinate))
+                    .stroke(route.id == selected ? RouteOverlayStyle.selectedColor : Color.indigo.opacity(0.68),
+                            style: StrokeStyle(
+                                lineWidth: route.id == selected ? RouteOverlayStyle.selectedLineWidth : 6,
+                                lineCap: .round, lineJoin: .round
+                            ))
+                    .mapOverlayLevel(level: route.id == selected ? .aboveLabels : .aboveRoads)
+                if route.id == selected {
+                    TrafficOverlays(sections: route.trafficSections)
+                }
+            }
+        }
+    }
+}
+
+/// Preserve the blue edges. Missing/unknown traffic stays blue.
+private struct TrafficOverlays: MapContent {
+    let sections: [TrafficSection]
+
+    var body: some MapContent {
+        ForEach(sections) { section in
+            MapPolyline(coordinates: section.coordinates.map(\.coordinate))
+                .stroke(section.status.color, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+                .mapOverlayLevel(level: RouteOverlayStyle.selectedOverlayLevel)
+        }
+    }
+}
+
+private extension TrafficSection.Status {
+    var color: Color {
+        switch self {
+        case .clear: .green
+        case .slow: .orange
+        case .congested: .red
+        case .severe: Color(red: 0.64, green: 0.02, blue: 0.17)
+        }
+    }
+}
+
 /// Isolated from live navigation progress so GPS ticks do not rebuild the route stroke.
 /// Coordinates are copied once per route identity so MapKit keeps a stable overlay.
 private struct RouteOverlays: MapContent, Equatable {
@@ -222,6 +307,9 @@ private struct RouteOverlays: MapContent, Equatable {
                             ? RouteOverlayStyle.selectedOverlayLevel
                             : .aboveRoads
                     )
+            }
+            if index == selectedRouteIndex {
+                TrafficOverlays(sections: route.trafficSections)
             }
         }
     }

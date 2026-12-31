@@ -10,6 +10,10 @@ final class AMapWebProvider: MapDataProvider {
     let source: MapDataSource = .amap
     private let settings: SettingsStore
     private let session: URLSession
+    private typealias LookupPause = (until: ContinuousClock.Instant, error: MapDataError)
+    private var backfillPause: LookupPause?
+    private var inputTipsPause: LookupPause?
+    private static let inputTipsPath = "/v3/assistant/inputtips"
 
     init(settings: SettingsStore, session: URLSession = .shared) {
         self.settings = settings
@@ -17,7 +21,8 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     func autocomplete(query: String, near coordinate: CLLocationCoordinate2D?) async throws -> [SearchSuggestion] {
-        let key = try requireKey()
+        if let pause = inputTipsPause, ContinuousClock.now < pause.until { throw pause.error }
+        let key = try await requireKey()
         var items = [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "keywords", value: query),
@@ -27,7 +32,7 @@ final class AMapWebProvider: MapDataProvider {
             let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
             items.append(URLQueryItem(name: "location", value: AMapJSON.lonLatString(gcj)))
         }
-        let json = try await get(path: "/v3/assistant/inputtips", query: items)
+        let json = try await get(path: Self.inputTipsPath, query: items)
         return AMapRouteParser.suggestions(fromTips: AMapJSON.dictionaries(json["tips"]))
     }
 
@@ -40,7 +45,7 @@ final class AMapWebProvider: MapDataProvider {
                 return try await around(keywords: query, types: nil, near: center, radius: 25_000)
             }
         }
-        let key = try requireKey()
+        let key = try await requireKey()
         let json = try await get(path: "/v5/place/text", query: [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "keywords", value: query),
@@ -59,6 +64,14 @@ final class AMapWebProvider: MapDataProvider {
             try Task.checkCancellation()
             return try await around(keywords: category.amapKeywords, types: nil, near: coordinate, radius: 15_000)
         }
+    }
+
+    func lookupStructuredCategory(for place: Place) async throws -> Place? {
+        // Resolving a limited detail can still save a pin and schedule a new backfill.
+        // Only speculative requests wait. Explicit searches and retries remain available.
+        if let pause = backfillPause, ContinuousClock.now < pause.until { throw pause.error }
+        let results = try await search(query: place.name, near: place.coordinate, region: nil)
+        return POIIconResolver.bestCategoryMatch(for: place, in: results)
     }
 
     func resolve(_ suggestion: SearchSuggestion, near coordinate: CLLocationCoordinate2D?) async throws -> Place {
@@ -108,7 +121,7 @@ final class AMapWebProvider: MapDataProvider {
         guard CLLocationCoordinate2DIsValid(coordinate) else {
             throw MapDataError.locationUnavailable
         }
-        let key = try requireKey()
+        let key = try await requireKey()
         let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
         let json = try await get(path: "/v3/geocode/regeo", query: [
             URLQueryItem(name: "key", value: key),
@@ -158,7 +171,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func around(keywords: String?, types: String?, near coordinate: CLLocationCoordinate2D, radius: Int) async throws -> [Place] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let gcj = CoordinateTransform.wgs84ToGcj02(coordinate)
         var query = [
             URLQueryItem(name: "key", value: key),
@@ -181,7 +194,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func placeDetail(id: String) async throws -> Place {
-        let key = try requireKey()
+        let key = try await requireKey()
         let json = try await get(path: "/v5/place/detail", query: [
             URLQueryItem(name: "key", value: key),
             URLQueryItem(name: "id", value: id),
@@ -193,7 +206,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func drivingRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originGcj = CoordinateTransform.wgs84ToGcj02(origin)
         let destGcj = CoordinateTransform.wgs84ToGcj02(destination.coordinate)
         var query = [
@@ -201,7 +214,7 @@ final class AMapWebProvider: MapDataProvider {
             URLQueryItem(name: "origin", value: AMapJSON.lonLatString(originGcj)),
             URLQueryItem(name: "destination", value: AMapJSON.lonLatString(destGcj)),
             URLQueryItem(name: "strategy", value: "32"),
-            URLQueryItem(name: "show_fields", value: "cost,polyline,navi")
+            URLQueryItem(name: "show_fields", value: "cost,polyline,navi,tmcs")
         ]
         if let poiId = destination.poiId {
             query.append(URLQueryItem(name: "destination_id", value: poiId))
@@ -213,7 +226,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func walkingRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originGcj = CoordinateTransform.wgs84ToGcj02(origin)
         let destGcj = CoordinateTransform.wgs84ToGcj02(destination.coordinate)
         let json = try await get(path: "/v5/direction/walking", query: [
@@ -229,7 +242,7 @@ final class AMapWebProvider: MapDataProvider {
     }
 
     private func transitRoutes(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> [PlannedRoute] {
-        let key = try requireKey()
+        let key = try await requireKey()
         let originPlace = try await reverseGeocode(origin)
         try Task.checkCancellation()
         var destPlace = destination
@@ -326,7 +339,9 @@ final class AMapWebProvider: MapDataProvider {
         return AMapRouteParser.transitRoutes(from: json, originGCJ: origin, destinationGCJ: destination)
     }
 
-    private func requireKey() throws -> String {
+    private func requireKey() async throws -> String {
+        await settings.waitForAMapKey()
+        try Task.checkCancellation()
         let key = settings.resolvedAMapKey
         guard !key.isEmpty else { throw MapDataError.missingAMapKey }
         return key
@@ -345,16 +360,23 @@ final class AMapWebProvider: MapDataProvider {
         let request = URLRequest(url: url, timeoutInterval: 15)
         let (data, response) = try await session.data(for: request)
         try Task.checkCancellation()
-        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            if http.statusCode == 429 { throw MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。") }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let json, (200...299).contains(status), AMapJSON.statusOK(json) { return json }
+        let error = status == 429
+            ? MapDataError.amapRateLimited("高德接口请求过于频繁，请稍后重试。")
+            : json.map(AMapJSON.serviceError)
+        if let error, case .amapRateLimited = error {
+            backfillPause = (.now + .seconds(15), error)
+            // Only the input-tips endpoint can pause typing. Submit remains available.
+            if path == Self.inputTipsPath {
+                inputTipsPause = (.now + .seconds(2), error)
+            }
+            throw error
+        }
+        guard (200...299).contains(status) else {
             throw MapDataError.network("高德服务暂时无法连接，请稍后重试。")
         }
-        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw MapDataError.network("高德返回了无法解析的数据")
-        }
-        guard AMapJSON.statusOK(json) else {
-            throw AMapJSON.serviceError(json)
-        }
-        return json
+        throw error ?? MapDataError.network("高德返回了无法解析的数据")
     }
 }

@@ -105,12 +105,33 @@ enum AMapJSON {
     }
 
     static func serviceError(_ json: [String: Any]) -> MapDataError {
-        // AMap may omit info. Its Web Service table also defines 10015 as a per-server QPS limit.
-        switch string(json["info"]) ?? string(json["infocode"]) {
+        // Gateways sometimes replace info with a human-readable message.
+        // A recognized quota in either field must still stop automatic requests.
+        let info = string(json["info"])
+        let code = string(json["infocode"])
+        if let limit = lookupLimit(info) ?? lookupLimit(code) { return limit }
+        switch info ?? code {
         case "INVALID_USER_KEY":
             return .amap("高德 Key 无效，请检查是否为 Web 服务类型的 API Key。")
         case "USER_KEY_RECYCLED":
             return .amap("高德 Key 已被回收，请重新申请。")
+        case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
+            return .amap("高德数字签名校验失败。")
+        case "SERVICE_NOT_AVAILABLE":
+            return .amap("高德服务暂不可用。")
+        default:
+            return .amap("高德服务暂时无法完成请求，请稍后重试。")
+        }
+    }
+
+    private static func lookupLimit(_ value: String?) -> MapDataError? {
+        switch value {
+        case "QUOTA_PLAN_RUN_OUT", "40000":
+            return .amapRateLimited("高德服务余额已耗尽。")
+        case "ABROAD_QUOTA_PLAN_RUN_OUT", "40003":
+            return .amapRateLimited("高德海外服务余额已耗尽。")
+        case "SERVICE_EXPIRED", "40002":
+            return .amapRateLimited("高德服务已到期。")
         case "DAILY_QUERY_OVER_LIMIT", "10003":
             return .amapRateLimited("高德 Key 今日调用量已达上限。")
         case "USER_DAILY_QUERY_OVER_LIMIT", "10044":
@@ -125,12 +146,8 @@ enum AMapJSON {
              "CKQPS_HAS_EXCEEDED_THE_LIMIT", "10020",
              "CUQPS_HAS_EXCEEDED_THE_LIMIT", "10021":
             return .amapRateLimited("高德接口请求过于频繁，请稍后再试。")
-        case "INVALID_USER_SCODE", "INVALID_USER_SIGNATURE":
-            return .amap("高德数字签名校验失败。")
-        case "SERVICE_NOT_AVAILABLE":
-            return .amap("高德服务暂不可用。")
         default:
-            return .amap("高德服务暂时无法完成请求，请稍后重试。")
+            return nil
         }
     }
 }

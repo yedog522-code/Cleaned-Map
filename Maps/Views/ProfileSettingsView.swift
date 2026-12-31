@@ -10,78 +10,54 @@ struct ProfileSettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    HStack(spacing: 14) {
-                        ProfileAvatarButton(action: {})
-                            .allowsHitTesting(false)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("地图")
-                                .font(.title3.weight(.semibold))
-                            Text("可切换 iOS 18 与 iOS 27 液态玻璃界面")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 6)
+                    SettingsAppHeader(build: AppBuildRevision.current)
+                        .padding(.vertical, 6)
                 }
 
                 Section {
                     ForEach(UIStyle.allCases) { style in
-                        Button {
+                        choiceRow(
+                            title: style.title, subtitle: style.subtitle, symbol: style.symbolName,
+                            selected: session.settings.uiStyle == style
+                        ) {
                             session.settings.uiStyle = style
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: style.symbolName)
-                                    .foregroundStyle(MapsTheme.blue)
-                                    .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(style.title)
-                                        .foregroundStyle(.primary)
-                                    Text(style.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if session.settings.uiStyle == style {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(MapsTheme.blue)
-                                }
-                            }
                         }
                     }
                 } header: {
                     Text("界面风格")
                 } footer: {
-                    Text("切换后立即生效，无需重新启动。iOS 27 液态玻璃为默认风格；在 iOS 18–25 上会使用高完成度的自定义液态玻璃效果。")
+                    Text("切换后立即生效。较早的系统使用自定义玻璃效果。")
+                }
+
+                Section {
+                    Picker("导航视角", selection: Binding(
+                        get: { session.navigationPerspective },
+                        set: { session.setNavigationPerspective($0) }
+                    )) {
+                        ForEach(NavigationMapPerspective.allCases) { perspective in
+                            Text(perspective.title).tag(perspective)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("导航视角")
+                } footer: {
+                    Text("打开地图时使用 2D。开始导航时切换到所选视角。")
                 }
 
                 Section {
                     ForEach(MapDataSource.allCases) { source in
-                        Button {
+                        choiceRow(
+                            title: source.title, subtitle: source.subtitle, symbol: source.symbolName,
+                            selected: session.settings.dataSource == source
+                        ) {
                             session.setDataSource(source)
-                        } label: {
-                            HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: source.symbolName)
-                                    .foregroundStyle(MapsTheme.blue)
-                                    .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(source.title)
-                                        .foregroundStyle(.primary)
-                                    Text(source.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if session.settings.dataSource == source {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(MapsTheme.blue)
-                                }
-                            }
                         }
                     }
                 } header: {
-                    Text("地图来源 / 数据源")
+                    Text("地图数据源")
                 } footer: {
-                    Text("地图画面始终由 Apple MapKit 绘制。切换数据源会改变搜索、逆地理编码和路线规划所使用的服务。")
+                    Text("底图始终由 Apple MapKit 绘制。数据源用于搜索、地址解析和路线规划。")
                 }
 
                 Section {
@@ -133,6 +109,8 @@ struct ProfileSettingsView: View {
                     Text("后续如接入高德 iOS SDK，可使用 AMapConfig.iosSDKAPIKey。当前版本仅使用 Web 服务，不依赖第三方 SDK。")
                 }
             }
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 12, for: .scrollContent)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(session.settings.uiStyle.isLiquidGlass ? .hidden : .automatic)
@@ -141,9 +119,116 @@ struct ProfileSettingsView: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .onAppear {
+            .task {
+                await session.settings.waitForAMapKey()
+                guard !Task.isCancelled, draftKey.isEmpty else { return }
                 draftKey = session.settings.amapWebKey
             }
+        }
+    }
+
+    private func choiceRow(
+        title: String, subtitle: String, symbol: String,
+        selected: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .foregroundStyle(MapsTheme.blue)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(MapsTheme.blue)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct SettingsAppHeader: View {
+    let build: AppBuildRevision?
+    @Environment(\.mapsUIStyle) private var style
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                iconAndTitle.fixedSize()
+                Spacer(minLength: 0)
+                revisionLabel.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                iconAndTitle
+                revisionLabel
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var iconAndTitle: some View {
+        HStack(spacing: 14) {
+            appIcon.accessibilityHidden(true)
+            title
+        }
+    }
+
+    @ViewBuilder private var appIcon: some View {
+        let image = Image("SettingsAppIcon").resizable().frame(width: 48, height: 48)
+        if style.isLiquidGlass, #available(iOS 26.0, *) {
+            image.clipShape(ConcentricRectangle(corners: .concentric(minimum: 12), isUniform: true))
+        } else {
+            image.clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+    }
+
+    private var title: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("地图")
+                .font(.title3.weight(.semibold))
+            if let version {
+                Text(build?.hasLocalChanges == true ? "版本 \(version) · 含本地修改" : "版本 \(version)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var revisionLabel: some View {
+        if let build {
+            HStack(spacing: 6) {
+                Text("Git")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(verbatim: build.revision)
+                    .font(.system(.subheadline, design: .monospaced, weight: .semibold))
+                    .textSelection(.enabled)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(.quaternary, in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Git 版本 \(build.revision.map(String.init).joined(separator: " "))")
+        } else {
+            Text("本地构建")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 }

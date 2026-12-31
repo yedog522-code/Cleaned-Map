@@ -4,13 +4,24 @@ import XCTest
 @testable import Maps
 
 @MainActor
-final class MockMapProvider: MapDataProvider {
-    let source: MapDataSource = .appleMapKit
+final class MockMapProvider: MapDataProvider, DrivingETAProvider {
+    var source: MapDataSource = .appleMapKit
+    private(set) var routeOrigins: [GeoPoint] = []
+    var eta: DrivingETA?
+    private(set) var etaRequests = 0
+
+    func drivingETA(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> DrivingETA {
+        etaRequests += 1
+        guard let eta else { throw MapDataError.noResults }
+        return eta
+    }
+
     var autocompleteDelay: UInt64 = 0
     var searchDelay: UInt64 = 0
     var routeDelay: UInt64 = 0
     var reverseDelay: UInt64 = 0
     var autocompleteError: Error?
+    private(set) var autocompleteCancellations = 0
     var searchError: Error?
     var routeError: Error?
     var holdRoute = false
@@ -34,6 +45,7 @@ final class MockMapProvider: MapDataProvider {
     private(set) var routeModes: [TransportMode] = []
 
     func autocomplete(query: String, near coordinate: CLLocationCoordinate2D?) async throws -> [SearchSuggestion] {
+        defer { if Task.isCancelled { autocompleteCancellations += 1 } }
         autocompleteQueries.append(query)
         if let autocompleteError { throw autocompleteError }
         if autocompleteDelay > 0 {
@@ -88,6 +100,7 @@ final class MockMapProvider: MapDataProvider {
 
     func routes(from origin: CLLocationCoordinate2D, to destination: Place, mode: TransportMode) async throws -> [PlannedRoute] {
         routeModes.append(mode)
+        routeOrigins.append(GeoPoint(origin))
         if holdRoute {
             defer { heldRouteReturned = true }
             return try await withCheckedThrowingContinuation { pendingRoute = $0 }
@@ -422,6 +435,76 @@ final class MapSessionCancellationTests: XCTestCase {
         session.collapseHome()
     }
 
+    func testBackgroundCancelsAutocompleteAndResumesOnlyLatestFragment() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        provider.autocompleteDelay = 5_000_000_000
+        session.updateSearchText("西")
+        try await waitFor { provider.autocompleteQueries == ["西"] }
+        session.setBackgrounded(true)
+        try await waitFor { provider.autocompleteCancellations == 1 }
+        provider.autocompleteDelay = 0
+        session.updateSearchText("西湖")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(provider.autocompleteQueries, ["西"])
+        XCTAssertTrue(session.suggestions.isEmpty)
+        session.setBackgrounded(false)
+        session.setBackgrounded(false)
+        try await waitFor { !session.isCompleting }
+        XCTAssertEqual(provider.autocompleteQueries, ["西", "西湖"])
+        XCTAssertEqual(session.suggestions.first?.title, "西湖")
+        session.collapseHome()
+    }
+
+    func testForegroundDoesNotReplayFinishedCategoryMissOrCancelExplicitSearch() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        session.updateSearchText("西湖")
+        try await waitFor { provider.categoryRequests == 1 }
+        session.setBackgrounded(true)
+        session.setBackgrounded(false)
+        try await Task.sleep(for: .milliseconds(320))
+        XCTAssertEqual(provider.categoryRequests, 1)
+        XCTAssertEqual(provider.autocompleteQueries, ["西湖"])
+        provider.searchDelay = 80_000_000
+        session.submitSearch()
+        try await waitFor { !provider.searchQueries.isEmpty }
+        session.setBackgrounded(true)
+        session.setBackgrounded(false)
+        try await waitFor { !session.isSearching }
+        XCTAssertEqual(provider.searchQueries, ["西湖"])
+        XCTAssertEqual(session.searchResults.first?.name, "西湖")
+    }
+
+    func testForegroundResumesAtInterruptedSuggestionAfterCategoryMiss() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        provider.autocompleteHandler = { query in
+            ["甲", "乙"].map { SearchSuggestion(id: $0, title: query + $0, subtitle: "", point: nil, poiId: nil) }
+        }
+        var completed: [String] = []
+        provider.suggestionCategoryHandler = { [weak provider] suggestion in
+            completed.append(suggestion.title)
+            if completed.count == 1 { provider?.holdSuggestionCategory = true }
+            return suggestion
+        }
+        session.updateSearchText("西")
+        try await waitFor { provider.pendingCategory != nil }
+        let interrupted = try XCTUnwrap(provider.pendingCategory)
+        session.setBackgrounded(true)
+        provider.holdSuggestionCategory = false
+        session.setBackgrounded(false)
+        interrupted.resume(returning: session.suggestions[1])
+        try await waitFor { completed.contains("西乙") }
+        XCTAssertEqual(completed, ["西甲", "西乙"])
+        XCTAssertEqual(provider.categoryRequests, 3)
+
+        session.updateSearchText("湖")
+        try await waitFor { completed.contains("湖乙") }
+        XCTAssertEqual(completed.suffix(2), ["湖甲", "湖乙"])
+        session.collapseHome()
+    }
+
     func testStaleCategoryCannotPopulateNextFragmentOrCache() async throws {
         let provider = MockMapProvider()
         let suggestion = SearchSuggestion(id: "1", title: "西湖", subtitle: "杭州", point: nil, poiId: nil)
@@ -748,6 +831,50 @@ final class MapSessionCancellationTests: XCTestCase {
         XCTAssertEqual(session.currentNavigationStep?.instruction, "到达目的地")
     }
 
+    func testSlowDirectionsWhileMovingDoNotLoopOrUndoRecenter() async throws {
+        let provider = MockMapProvider()
+        let session = makeSession(provider: provider)
+        let end = GeoPoint(latitude: 30.30, longitude: 120.1551)
+        let locations = [
+            hangzhou,
+            CLLocationCoordinate2D(latitude: 30.2751, longitude: 120.1551),
+            CLLocationCoordinate2D(latitude: 30.2761, longitude: 120.1551)
+        ]
+        var calls = 0
+        provider.routeHandler = { [weak session] mode in
+            let origin = locations[min(calls, locations.count - 1)]
+            calls += 1
+            // Each delayed response arrives after another 100 m of travel.
+            if calls < locations.count {
+                session?.locationService.accept(Self.fix(locations[calls]))
+            }
+            return [PlannedRoute(id: "moving", name: "路线", distanceMeters: 2500, durationSeconds: 300,
+                                 coordinates: [GeoPoint(origin), end], steps: [], mode: mode)]
+        }
+        session.startDirections(to: .fromCoordinate(end.coordinate))
+        session.recenterOnUser()
+        try await waitFor { !session.isPlanningRoute && session.selectedRoute != nil }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(session.selectedRoute?.coordinates.first, GeoPoint(locations[1]))
+        XCTAssertTrue(session.cameraPosition.followsUserLocation)
+        session.locationService.accept(Self.fix(locations[2]))
+        XCTAssertFalse(session.isPlanningRoute)
+        session.locationService.accept(Self.fix(.init(latitude: 30.2771, longitude: 120.1551)))
+        try await waitFor { !session.isPlanningRoute && calls >= 3 }
+        XCTAssertEqual(calls, 3)
+        XCTAssertTrue(session.cameraPosition.followsUserLocation)
+    }
+
+    func testPanDuringFirstFixWaitSurvivesRouteResponse() async throws {
+        let session = makeSession(provider: MockMapProvider(), withFix: false)
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
+        session.userDidPanMap()
+        let position = session.cameraPosition
+        session.locationService.accept(Self.fix(hangzhou))
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(session.cameraPosition, position)
+    }
+
     func testReplanningSameTripPreservesSelectedRouteIndex() async throws {
         let provider = MockMapProvider()
         provider.routeHandler = { mode in
@@ -819,6 +946,35 @@ final class MapSessionCancellationTests: XCTestCase {
             apple.pendingRoute?.resume(returning: [])
             session.collapseHome()
         }
+    }
+
+    func testFirstFixAndMovementDoNotReplayPausedSearchOrFallback() async throws {
+        let apple = MockMapProvider()
+        let amap = MockMapProvider()
+        let session = makeSession(provider: apple, withFix: false, transit: amap)
+        session.setAMapKey("fixture")
+        apple.searchError = MapDataError.throttled
+        session.submitSearch("公园")
+        try await waitFor { !session.isSearching }
+        session.locationService.accept(Self.fix(hangzhou))
+        XCTAssertFalse(session.isSearching)
+        XCTAssertNotNil(session.searchError)
+        apple.searchError = nil
+        session.retrySearch()
+        try await waitFor { !session.isSearching }
+        XCTAssertEqual(apple.searchQueries.count, 2)
+
+        apple.routeError = MapDataError.noResults
+        amap.routeError = MapDataError.amapRateLimited("余额耗尽")
+        session.startDirections(to: .fromCoordinate(.init(latitude: 30.28, longitude: 120.16)))
+        try await waitFor { !session.isPlanningRoute }
+        session.locationService.accept(Self.fix(.init(latitude: 30.276, longitude: 120.1551)))
+        XCTAssertFalse(session.isPlanningRoute)
+        XCTAssertEqual(session.routeError, "余额耗尽")
+        amap.routeError = nil
+        session.planRoutes()
+        try await waitFor { session.selectedRoute != nil }
+        XCTAssertEqual(amap.routeModes, [.driving, .driving])
     }
 
     func testOfflineMapKitFailureSkipsFallbackAndKeepsNetworkMessage() async throws {

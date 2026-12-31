@@ -85,7 +85,22 @@ enum AMapRouteParser {
         let stepsJSON = AMapJSON.dictionaries(path["steps"])
         var coordinates: [GeoPoint] = []
         var steps: [RouteStep] = []
+        var traffic: [TrafficSection] = []
         for (offset, step) in stepsJSON.enumerated() {
+            if mode == .driving {
+                for tmc in AMapJSON.dictionaries(step["tmcs"]) {
+                    guard let raw = AMapJSON.string(tmc["tmc_status"] ?? tmc["status"]),
+                          let status = TrafficSection.Status(rawValue: raw) else { continue }
+                    let points = AMapJSON.parsePolyline(AMapJSON.string(tmc["tmc_polyline"] ?? tmc["polyline"]))
+                        .map { GeoPoint(CoordinateTransform.gcj02ToWgs84($0)) }
+                    guard points.count >= 2 else { continue }
+                    if let last = traffic.last, last.status == status, last.coordinates.last == points.first {
+                        traffic[traffic.count - 1].coordinates.append(contentsOf: points.dropFirst())
+                    } else {
+                        traffic.append(TrafficSection(id: traffic.count, status: status, coordinates: points))
+                    }
+                }
+            }
             let polyline = AMapJSON.parsePolyline(AMapJSON.string(step["polyline"]))
                 .map { GeoPoint(CoordinateTransform.gcj02ToWgs84($0)) }
             coordinates.append(contentsOf: polyline)
@@ -119,7 +134,10 @@ enum AMapRouteParser {
             durationSeconds: duration,
             coordinates: coordinates,
             steps: steps,
-            mode: mode
+            mode: mode,
+            source: .amap,
+            usesGCJGeometry: false,
+            trafficSections: traffic
         )
     }
 
@@ -243,7 +261,9 @@ enum AMapRouteParser {
             segments: routeSegments,
             fareText: fareText,
             walkingDistanceMeters: walkingDistance > 0 ? walkingDistance : nil,
-            transferCount: max(rideCount - 1, 0)
+            transferCount: max(rideCount - 1, 0),
+            source: .amap,
+            usesGCJGeometry: false
         )
     }
 

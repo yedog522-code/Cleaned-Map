@@ -3,6 +3,33 @@ import XCTest
 @testable import Maps
 
 final class AMapRouteParserTests: XCTestCase {
+    func testTMCTrafficSectionsAlignWithDrivingLineAndSkipUnknownOrBrokenGeometry() throws {
+        let path: [String: Any] = ["steps": [[
+            "polyline": "120.15,30.27;120.16,30.28;120.17,30.29",
+            "tmcs": [
+                ["tmc_status": "畅通", "tmc_polyline": "120.15,30.27,120.16,30.28"],
+                ["tmc_status": "拥堵", "tmc_polyline": "120.16,30.28;120.17,30.29"],
+                ["tmc_status": "未知", "tmc_polyline": "120.16,30.28;120.17,30.29"],
+                ["tmc_status": "缓行", "tmc_polyline": "bad"]
+            ]
+        ]]]
+        let route = try XCTUnwrap(AMapRouteParser.pathRoute(path, index: 0, mode: .driving, fallbackName: "A"))
+        XCTAssertEqual(route.source, .amap)
+        XCTAssertEqual(route.usesGCJGeometry, false)
+        XCTAssertEqual(route.trafficSections.map(\.status), [.clear, .congested])
+        XCTAssertEqual(route.trafficSections.first?.coordinates.first, route.coordinates.first)
+        XCTAssertEqual(route.trafficSections.last?.coordinates.last, route.coordinates.last)
+        let engine = NavigationEngine(route: route)
+        let start = route.coordinates[1], end = route.coordinates[2]
+        let midway = GeoPoint(latitude: (start.latitude + end.latitude) / 2,
+                              longitude: (start.longitude + end.longitude) / 2)
+        let remaining = engine.remainingTraffic(on: [midway, end])
+        XCTAssertEqual(remaining.map(\.status), [.congested])
+        XCTAssertEqual(remaining.first?.coordinates, [midway, end])
+        let walk = try XCTUnwrap(AMapRouteParser.pathRoute(path, index: 0, mode: .walking, fallbackName: "B"))
+        XCTAssertTrue(walk.trafficSections.isEmpty)
+    }
+
     func testDrivingParserReadsStepsAndConvertsCoordinates() {
         let json: [String: Any] = [
             "route": [
@@ -301,6 +328,50 @@ final class AMapRouteParserTests: XCTestCase {
     }
 
     @MainActor
+    func testExhaustedBalanceStopsTransitFallbackAndAutomaticPinBackfill() async throws {
+        try await withLimitedProvider(["HTTP_403_QUOTA", "ABROAD_QUOTA_PLAN_RUN_OUT"]) { provider, _ in
+            let origin = CLLocationCoordinate2D(latitude: 30.25, longitude: 120.16)
+            let destination = Place.fromCoordinate(.init(latitude: 30.26, longitude: 120.18))
+            do {
+                _ = try await provider.routes(from: origin, to: destination, mode: .transit)
+                XCTFail("An exhausted balance must stop transit fallback")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("余额"))
+            }
+            let pin = try await provider.resolve(
+                .init(id: "station", title: "车站", subtitle: "杭州", point: destination.point, poiId: "B0001"),
+                near: nil
+            )
+            XCTAssertNil(pin.cityCode)
+            do {
+                _ = try await provider.lookupStructuredCategory(for: pin)
+                XCTFail("Automatic category lookup should be paused")
+            } catch {
+                XCTAssertTrue(MapDataError.shouldPauseLookups(error))
+            }
+            // Explicit requests are still allowed.
+            let address = try await provider.reverseGeocode(origin)
+            XCTAssertEqual(address.cityCode, "0571")
+        }
+    }
+
+    @MainActor
+    func testThrottledInputTipsSkipTheNextFragmentButAllowExplicitSearch() async throws {
+        try await withLimitedProvider(["HTTP_429", "DAILY_QUERY_OVER_LIMIT"]) { provider, _ in
+            for fragment in ["西", "西湖"] {
+                do {
+                    _ = try await provider.autocomplete(query: fragment, near: nil)
+                    XCTFail("A throttled input-tips request must pause subsequent fragments")
+                } catch {
+                    XCTAssertTrue(MapDataError.shouldPauseLookups(error))
+                }
+            }
+            let results = try await provider.search(query: "西湖", near: nil, region: nil)
+            XCTAssertEqual(results.first?.name, "西湖")
+        }
+    }
+
+    @MainActor
     func testLimitedPlaceDetailKeepsTheKnownPinWithoutCallingReverseGeocode() async throws {
         let limits = ["ACCESS_TOO_FREQUENT", "CKQPS_HAS_EXCEEDED_THE_LIMIT", "CUQPS_HAS_EXCEEDED_THE_LIMIT"]
         try await withLimitedProvider(limits) { provider, _ in
@@ -472,14 +543,29 @@ private final class LimitedFixtureProtocol: URLProtocol {
         case "/v3/geocode/regeo":
             status = 200
             json = #"{"status":"1","regeocode":{"addressComponent":{"citycode":"0571"}}}"#
+        case "/v5/place/text":
+            status = 200
+            json = #"{"status":"1","pois":[{"id":"B0001","name":"西湖","location":"120.148000,30.242000"}]}"#
+        case "/v3/assistant/inputtips":
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            XCTAssertEqual(query?.first { $0.name == "keywords" }?.value, "西")
+            fallthrough
         case "/v5/direction/transit/integrated", "/v5/place/detail", "/v5/place/around":
             guard let info = request.value(forHTTPHeaderField: "X-Fixture-Info") else {
                 XCTFail("Missing limit fixture")
                 client?.urlProtocol(self, didFailWithError: URLError(.badURL))
                 return
             }
-            status = info == "HTTP_429" ? 429 : 200
-            json = status == 429 ? "{}" : #"{"status":"0","info":"\#(info)"}"#
+            if info == "HTTP_403_QUOTA" || info == "ABROAD_QUOTA_PLAN_RUN_OUT" {
+                XCTAssertNotEqual(url.path, "/v5/place/around")
+            }
+            if info == "HTTP_403_QUOTA" {
+                status = 403
+                json = #"{"status":"0","info":"余额耗尽","infocode":40000}"#
+            } else {
+                status = info == "HTTP_429" ? 429 : 200
+                json = status == 429 ? "{}" : #"{"status":"0","info":"\#(info)"}"#
+            }
         default:
             XCTFail("Unexpected follow-up call to \(url.path)")
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))

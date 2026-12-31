@@ -10,18 +10,28 @@ struct NavigationBanner: View {
                 Image(systemName: bannerSymbol)
                     .font(.title)
                     .frame(width: 36)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let status = session.rerouteStatus {
+                        Text(status).font(.title2.bold())
+                    } else if !arrived {
+                        Text(MapsFormatters.distance(bannerDistanceMeters))
+                            .font(.largeTitle.weight(.bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .contentTransition(.numericText())
+                    }
                     Text(bannerInstruction)
-                        .font(.headline)
-                        .lineLimit(2)
-                    Text(MapsFormatters.distance(bannerDistanceMeters))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(arrived ? .title2.bold() : .headline)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Spacer()
+                .accessibilityElement(children: .combine)
             }
 
-            if session.selectedRoute != nil {
+            if session.selectedRoute != nil, session.rerouteStatus == nil {
                 HStack {
                     Text(MapsFormatters.duration(remainingDurationSeconds))
                     Text("·")
@@ -47,11 +57,13 @@ struct NavigationBanner: View {
     }
 
     private var bannerSymbol: String {
+        if session.rerouteStatus != nil { return "arrow.triangle.turn.up.right.diamond" }
         if arrived { return "flag.checkered" }
         return session.currentNavigationStep?.symbolName ?? "arrow.up"
     }
 
     private var bannerInstruction: String {
+        if session.rerouteStatus != nil { return "已偏离原路线，请留意道路标志" }
         if arrived { return "到达目的地" }
         return session.currentNavigationStep?.instruction ?? "沿路线继续前行"
     }
@@ -59,7 +71,7 @@ struct NavigationBanner: View {
     private var bannerDistanceMeters: Double {
         if arrived { return 0 }
         if let progress = session.navigationProgress {
-            return progress.distanceToManeuverMeters
+            return progress.nextTurnMeters
         }
         return session.currentNavigationStep?.distanceMeters ?? 0
     }
@@ -84,28 +96,42 @@ struct NavigationFooter: View {
     @Environment(\.mapsUIStyle) private var uiStyle
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button {
-                session.showNavigationRouteDetails = true
-            } label: {
-                Label("路线详情", systemImage: "list.bullet")
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+        VStack(spacing: 10) {
+            if session.isNavigationOverview {
+                NavigationOverviewChoices(session: session)
             }
-            .buttonStyle(.bordered)
-            .accessibilityLabel("路线详情")
+            HStack(spacing: 8) {
+                Button {
+                    session.toggleNavigationOverview()
+                } label: {
+                    Label(session.isNavigationOverview ? "跟随" : "全览",
+                          systemImage: session.isNavigationOverview ? "location.fill" : "map")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(session.isNavigationOverview ? "恢复导航跟随" : "导航全览")
 
-            Button {
-                session.endNavigation()
-            } label: {
-                Text("结束导航")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
+                Button {
+                    session.showNavigationRouteDetails = true
+                } label: {
+                    Label("详情", systemImage: "list.bullet")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("路线详情")
+
+                Button {
+                    session.endNavigation()
+                } label: {
+                    Text("结束导航")
+                        .frame(maxWidth: .infinity, minHeight: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, uiStyle.isLiquidGlass ? 10 : 0)
@@ -115,6 +141,74 @@ struct NavigationFooter: View {
         .fullScreenCover(isPresented: $session.showNavigationRouteDetails) {
             NavigationRouteDetailsView(session: session)
                 .environment(\.mapsUIStyle, uiStyle)
+        }
+    }
+}
+
+private struct NavigationOverviewChoices: View {
+    let session: MapSession
+    @Environment(\.mapsUIStyle) private var uiStyle
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if session.showTrafficOnly {
+                Text("已隐藏路线，查看底图路况")
+                    .font(.subheadline.weight(.medium))
+                    .frame(maxWidth: .infinity, minHeight: 54)
+            } else if session.overviewRoutes.count > 1 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(session.overviewRoutes) { option in
+                            let active = option.id == session.selectedRouteIndex
+                            let progress = active ? session.navigationProgress : nil
+                            let time = MapsFormatters.duration(progress?.remainingDurationSeconds ?? option.duration)
+                            let distance = MapsFormatters.distance(progress?.remainingDistanceMeters ?? option.distance)
+                            Button {
+                                session.chooseNavigationRoute(option.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(active ? "当前路线" : "路线 \(option.id + 1)  ·  \(option.name)")
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                    Text("\(time) · \(distance)")
+                                        .font(.subheadline.bold())
+                                }
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: 206, minHeight: 54, alignment: .leading)
+                                .foregroundStyle(active ? Color.white : Color.primary)
+                                .background(active ? MapsTheme.blue : Color.indigo.opacity(0.13),
+                                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(active || session.isRerouting)
+                            .accessibilityAddTraits(active ? .isSelected : [])
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            } else {
+                Text("当前路线")
+                    .font(.subheadline.bold())
+                    .frame(maxWidth: .infinity, minHeight: 54)
+            }
+            if session.transportMode == .driving {
+                Button {
+                    session.showTrafficOnly.toggle()
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: session.showTrafficOnly ? "map" : "car.2")
+                        Text(session.showTrafficOnly ? "路线" : "路况").font(.caption.bold())
+                    }
+                    .frame(width: 54, height: 54)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .accessibilityLabel(session.showTrafficOnly ? "恢复路线显示" : "隐藏路线查看底图路况")
+            }
+        }
+        .background {
+            if !uiStyle.isLiquidGlass {
+                RoundedRectangle(cornerRadius: 16).fill(.regularMaterial).padding(-4)
+            }
         }
     }
 }
@@ -131,6 +225,16 @@ struct NavigationRouteDetailsView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     headingSection
                     perspectiveSection
+                    if session.transportMode != .transit {
+                        Toggle("自动缩放", isOn: Binding(
+                            get: { session.navigationAutoZoomEnabled },
+                            set: { session.setNavigationAutoZoom($0) }
+                        ))
+                        .font(.body.weight(.semibold))
+                        .tint(MapsTheme.blue)
+                        .padding(14)
+                        .background(choiceFill(selected: false))
+                    }
                     routeSummarySection
                     stepsSection
                 }
@@ -224,11 +328,11 @@ struct NavigationRouteDetailsView: View {
                     ForEach(Array(route.steps.enumerated()), id: \.element.id) { index, step in
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: step.symbolName)
-                                .foregroundStyle(index == session.navigationStepIndex ? MapsTheme.blue : .secondary)
+                                .foregroundStyle(index == session.navigationInstructionIndex ? MapsTheme.blue : .secondary)
                                 .frame(width: 22)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(step.instruction)
-                                    .font(.subheadline.weight(index == session.navigationStepIndex ? .semibold : .regular))
+                                    .font(.subheadline.weight(index == session.navigationInstructionIndex ? .semibold : .regular))
                                 Text(MapsFormatters.distance(stepDistance(index: index, step: step)))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -322,8 +426,8 @@ struct NavigationRouteDetailsView: View {
     }
 
     private func stepDistance(index: Int, step: RouteStep) -> Double {
-        if index == session.navigationStepIndex, let progress = session.navigationProgress {
-            return progress.hasArrived ? 0 : progress.distanceToManeuverMeters
+        if index == session.navigationInstructionIndex, let progress = session.navigationProgress {
+            return progress.hasArrived ? 0 : progress.nextTurnMeters
         }
         return step.distanceMeters
     }

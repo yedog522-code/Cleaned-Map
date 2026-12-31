@@ -395,6 +395,16 @@ struct RouteSegment: Identifiable, Hashable {
     }
 }
 
+struct TrafficSection: Identifiable, Hashable {
+    enum Status: String {
+        case clear = "畅通", slow = "缓行", congested = "拥堵", severe = "严重拥堵"
+    }
+
+    var id: Int
+    var status: Status
+    var coordinates: [GeoPoint]
+}
+
 struct PlannedRoute: Identifiable, Hashable {
     var id: String
     var name: String
@@ -411,6 +421,11 @@ struct PlannedRoute: Identifiable, Hashable {
     var isETAOnly: Bool = false
     var departureDate: Date? = nil
     var arrivalDate: Date? = nil
+    var source: MapDataSource? = nil
+    // Keep matching in the provider's original datum for the entire trip.
+    var usesGCJGeometry: Bool? = nil
+    var trafficSections: [TrafficSection] = []
+    var isPreferredAppleRoute = false
 
     var mapCoordinates: [CLLocationCoordinate2D] {
         coordinates.map(\.coordinate)

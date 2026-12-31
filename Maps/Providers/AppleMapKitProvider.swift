@@ -253,8 +253,14 @@ final class AppleMapKitProvider: MapDataProvider {
         if mode == .transit {
             return [try await transitETARoute(from: origin, to: destination)]
         }
-        let planned = try await calculateRoutes(from: origin, to: destination, mode: mode)
+        var planned = try await calculateRoutes(from: origin, to: destination, mode: mode)
         if planned.isEmpty { throw MapDataError.noResults }
+        for index in planned.indices {
+            if let start = planned[index].coordinates.first {
+                let shifted = CoordinateTransform.wgs84ToGcj02(origin)
+                planned[index].usesGCJGeometry = start.distance(to: GeoPoint(shifted)) + 50 < start.distance(to: GeoPoint(origin))
+            }
+        }
         return planned
     }
 
@@ -305,7 +311,7 @@ final class AppleMapKitProvider: MapDataProvider {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                if MapDataError.isOffline(error) { throw error }
+                if MapDataError.isOffline(error) || MapDataError.shouldPauseLookups(error) { throw error }
             }
         }
         return try await requestRoutes(
@@ -325,6 +331,7 @@ final class AppleMapKitProvider: MapDataProvider {
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination.coordinate))
         request.transportType = mode.mapKitType
         request.requestsAlternateRoutes = true
+        if mode == .driving { request.departureDate = Date() }
         let directions = MKDirections(request: request)
         let response = try await withTaskCancellationHandler {
             try await directions.calculate()
@@ -336,31 +343,38 @@ final class AppleMapKitProvider: MapDataProvider {
         }
     }
 
+    func drivingETA(from origin: CLLocationCoordinate2D, to destination: Place) async throws -> DrivingETA {
+        let response = try await calculateETA(from: origin, to: destination, mode: .driving)
+        return DrivingETA(distance: response.distance, duration: response.expectedTravelTime)
+    }
+
     private func calculateETA(
         from origin: CLLocationCoordinate2D,
-        to destination: Place
+        to destination: Place,
+        mode: TransportMode = .transit
     ) async throws -> MKDirections.ETAResponse {
         if MapKitDirectionsOrigin.prefersCurrentLocationItem(for: origin) {
             do {
-                return try await requestETA(source: .forCurrentLocation(), destination: destination)
+                return try await requestETA(source: .forCurrentLocation(), destination: destination, mode: mode)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 try Task.checkCancellation()
-                if MapDataError.isOffline(error) { throw error }
+                if MapDataError.isOffline(error) || MapDataError.shouldPauseLookups(error) { throw error }
             }
         }
         return try await requestETA(
             source: MKMapItem(placemark: MKPlacemark(coordinate: origin)),
-            destination: destination
+            destination: destination, mode: mode
         )
     }
 
-    private func requestETA(source: MKMapItem, destination: Place) async throws -> MKDirections.ETAResponse {
+    private func requestETA(source: MKMapItem, destination: Place, mode: TransportMode) async throws -> MKDirections.ETAResponse {
         let request = MKDirections.Request()
         request.source = source
         request.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination.coordinate))
-        request.transportType = .transit
+        request.transportType = mode.mapKitType
+        if mode == .driving { request.departureDate = Date() }
         request.requestsAlternateRoutes = false
         let directions = MKDirections(request: request)
         return try await withTaskCancellationHandler {
@@ -457,7 +471,9 @@ final class AppleMapKitProvider: MapDataProvider {
             durationSeconds: route.expectedTravelTime,
             coordinates: points,
             steps: steps,
-            mode: mode
+            mode: mode,
+            source: .appleMapKit,
+            isPreferredAppleRoute: index == 0
         )
     }
 

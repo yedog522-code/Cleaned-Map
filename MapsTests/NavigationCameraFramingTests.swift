@@ -11,6 +11,89 @@ final class NavigationCameraFramingTests: XCTestCase {
     private let topInset: CGFloat = 160
     private let bottomInset: CGFloat = 140
 
+    private func zoomFix(_ kmh: Double, at seconds: Double = 0, accuracy: Double = 8) -> CLLocation {
+        CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 8,
+                   course: 0, speed: kmh / 3.6, timestamp: Date(timeIntervalSince1970: seconds))
+    }
+
+    private func progress(_ meters: Double, step: Int = 0) -> NavigationProgress {
+        NavigationProgress(stepIndex: step, distanceToManeuverMeters: meters, remainingDistanceMeters: meters + 800,
+                           remainingDurationSeconds: 100, hasArrived: false)
+    }
+
+    func testDrivingReturnPrioritizesPhysicalTurnAndCapsEveryDelay() {
+        var progress = NavigationProgress(stepIndex: 1, distanceToManeuverMeters: 1_000,
+                                          remainingDistanceMeters: 3_000, remainingDurationSeconds: 150,
+                                          hasArrived: false)
+        func policy(_ speed: Double) -> NavigationReturnTiming {
+            NavigationReturnTiming.policy(mode: .driving, speed: speed, progress: progress)
+        }
+        XCTAssertEqual(policy(12).wait, 25)
+        XCTAssertEqual(policy(30).wait, 40)
+        XCTAssertEqual(policy(30).animation, 1.4)
+        progress.distanceToManeuverMeters = 380
+        XCTAssertEqual(policy(30).wait, 8)
+        XCTAssertEqual(policy(12).wait, 25)
+        progress.distanceToAnnouncedTurnMeters = 12
+        XCTAssertEqual(policy(12).wait, 8)
+        XCTAssertEqual(policy(12).animation, 0.7)
+        for speed in [-1, 0, 10, 20, 50, .nan] {
+            XCTAssertLessThan(policy(speed).wait + policy(speed).animation, 60)
+        }
+    }
+
+    func testAutoZoomCruiseAndApproachByDistanceAndTime() {
+        for (kmh, meters, expected): (Double, Double, Double) in [
+            (0, 1500, 700), (5, 1500, 550), (20, 1500, 700), (40, 1500, 900), (60, 1500, 1200),
+            (80, 1500, 1800), (100, 1500, 2200), (120, 1500, 2800),
+            (80, 500, 1000), (60, 200, 600), (60, 50, 400),
+            (108, 150, 400), (108, 360, 600)
+        ] {
+            var policy = NavigationAutoZoom()
+            let target = policy.target(mode: .driving, fix: zoomFix(kmh), progress: progress(meters), current: 3500)
+            XCTAssertEqual(target ?? 0, expected, accuracy: 0.1)
+        }
+    }
+
+    func testAutoZoomIgnoresSmallSpeedChangesStopsAndPoorFixes() {
+        var policy = NavigationAutoZoom()
+        let far = progress(2000)
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(100), progress: far, current: 900), 2200)
+        for fix in [zoomFix(102, at: 1), zoomFix(0, at: 2), zoomFix(-4, at: 3),
+                    zoomFix(20, at: 4, accuracy: 60), zoomFix(10, at: 0)] {
+            XCTAssertNil(policy.target(mode: .driving, fix: fix, progress: far, current: 2200))
+        }
+        var offRoute = progress(15)
+        offRoute.isOffRoute = true
+        XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(60, at: 5), progress: offRoute, current: 2200))
+        let smoothed = policy.target(mode: .driving, fix: zoomFix(30, at: 2), progress: far, current: 2200)
+        XCTAssertGreaterThan(smoothed ?? 0, 1200)
+        XCTAssertLessThan(smoothed ?? 2200, 2100)
+    }
+
+    func testAutoZoomHoldsThroughConsecutiveManeuversThenReleases() {
+        var policy = NavigationAutoZoom()
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(50), progress: progress(40), current: 900), 400)
+        for t in [1.0, 5.0] {
+            XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(50, at: t), progress: progress(100, step: 1), current: 400))
+        }
+        for t in [6.0, 8.0] {
+            XCTAssertNil(policy.target(mode: .driving, fix: zoomFix(50, at: t), progress: progress(2000, step: 2), current: 400))
+        }
+        XCTAssertEqual(policy.target(mode: .driving, fix: zoomFix(50, at: 9), progress: progress(1900, step: 2), current: 400), 1050)
+    }
+
+    func testAutoZoomWalkingArrivalAndTransit() {
+        var policy = NavigationAutoZoom()
+        XCTAssertNil(policy.target(mode: .transit, fix: zoomFix(30), progress: progress(20), current: 900))
+        XCTAssertEqual(policy.target(mode: .walking, fix: zoomFix(4), progress: progress(500), current: 900), 600)
+        XCTAssertEqual(policy.target(mode: .walking, fix: zoomFix(4, at: 1), progress: progress(15), current: 600), 250)
+        var arrived = progress(0)
+        arrived.hasArrived = true
+        var driving = NavigationAutoZoom()
+        XCTAssertEqual(driving.target(mode: .driving, fix: zoomFix(0), progress: arrived, current: 900), 350)
+    }
+
     func testManualZoomLimitsAndInvalidDistances() {
         XCTAssertEqual(NavigationCameraFraming.clampedDistance(120), 250)
         XCTAssertEqual(NavigationCameraFraming.clampedDistance(4_500), 4_000)
@@ -287,6 +370,59 @@ final class NavigationCameraFramingTests: XCTestCase {
         XCTAssertEqual(NavigationArrowPerspective.clampedPitch(-10), 0)
         XCTAssertEqual(NavigationArrowPerspective.clampedPitch(.nan), 0)
         XCTAssertEqual(NavigationArrowPerspective.clampedPitch(200), NavigationArrowPerspective.maximumPitch)
+    }
+
+    @MainActor
+    func testRenderedPuckKeepsItsAnchorAcrossHeadingsAndPitch() throws {
+        // Render the actual symbol and ring. The near half of the projected
+        // circle is larger, so the midpoint of the ink is not the ground anchor.
+        let size = CGSize(width: 34, height: 34)
+        let padding: CGFloat = 20
+        for pitch in [0.0, NavigationCameraFraming.threeDPitch] {
+            // The 2 pt centered stroke extends 1 pt beyond the 34 pt circle.
+            let top = NavigationArrowPerspective.project(
+                CGPoint(x: 17, y: -1), in: size, headingDegrees: 0, pitchDegrees: pitch
+            )
+            let bottom = NavigationArrowPerspective.project(
+                CGPoint(x: 17, y: 35), in: size, headingDegrees: 0, pitchDegrees: pitch
+            )
+            for heading in [0.0, 45.0, 137.0] {
+                let renderer = ImageRenderer(content:
+                    NavigationArrowPuck(headingDegrees: heading, pitchDegrees: pitch).padding(padding)
+                )
+                renderer.scale = 4
+                let image = try XCTUnwrap(renderer.cgImage)
+                let bounds = try opaqueBounds(of: image, scale: renderer.scale)
+                XCTAssertEqual(bounds.midX, padding + 17, accuracy: 0.6)
+                XCTAssertEqual(bounds.minY, padding + top.y, accuracy: 0.6)
+                XCTAssertEqual(bounds.maxY, padding + bottom.y, accuracy: 0.6)
+            }
+        }
+    }
+
+    private func opaqueBounds(of image: CGImage, scale: CGFloat) throws -> CGRect {
+        let width = image.width, height = image.height
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        defer { withExtendedLifetime(context) {} }
+        var left = width, right = 0, top = height, bottom = 0
+        for y in 0..<height {
+            for x in 0..<width where pixels[(y * width + x) * 4 + 3] > 160 {
+                // Ignore the translucent drop shadow.
+                left = min(left, x)
+                right = max(right, x + 1)
+                top = min(top, y)
+                bottom = max(bottom, y + 1)
+            }
+        }
+        XCTAssertGreaterThan(right, left)
+        return CGRect(x: CGFloat(left) / scale, y: CGFloat(top) / scale,
+                      width: CGFloat(right - left) / scale, height: CGFloat(bottom - top) / scale)
     }
 
     private func apply(_ transform: CATransform3D, to point: CGPoint) -> CGPoint {
