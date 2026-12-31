@@ -28,11 +28,13 @@ targets:
     postBuildScripts:
       - name: Copy Git Revision
         inputFiles:
-          - $(DERIVED_FILE_DIR)/MapsGitRevision.json
+          - $(SRCROOT)/Scripts/WriteGitRevision.sh
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/MapsGitRevision.json
         script: |
-          /bin/cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
+          /bin/sh "$SRCROOT/Scripts/WriteGitRevision.sh"
+          /bin/mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
+          /bin/cp "$DERIVED_FILE_DIR/MapsGitRevision.json" "$SCRIPT_OUTPUT_FILE_0"
     info:
       path: Maps/Info.plist
       properties:

@@ -24,7 +24,10 @@ jobs:
       TEST_TARGET: MapsTests
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Test Git revision script
+        run: /bin/sh Scripts/TestGitRevision.sh
 
       - name: Inspect Xcode and simulators
         run: |

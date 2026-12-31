@@ -235,7 +235,7 @@ struct DrivingHeading {
     private(set) var degrees: CLLocationDirection?
 
     mutating func update(_ fix: CLLocation, compass: CLLocationDirection?) -> CLLocationDirection? {
-        guard (4...70).contains(fix.speed), fix.speedAccuracy <= 5,
+        guard (4...70).contains(fix.speed), Self.isReliableAccuracy(fix.speedAccuracy, maximum: 5),
               (0...20).contains(fix.horizontalAccuracy) else {
             self = Self()
             return nil
@@ -264,7 +264,7 @@ struct DrivingHeading {
         let a = anchor.coordinate, b = fix.coordinate
         let dx = (b.longitude - a.longitude) * cos(b.latitude * .pi / 180)
         let displacement = Self.wrap(atan2(dx, b.latitude - a.latitude) * 180 / .pi)
-        let hasCourse = (0..<360).contains(fix.course) && fix.courseAccuracy <= 25
+        let hasCourse = (0..<360).contains(fix.course) && Self.isReliableAccuracy(fix.courseAccuracy, maximum: 25)
         let motion = hasCourse && abs(Self.delta(displacement, fix.course)) <= 45
             ? Self.blend(displacement, fix.course, 0.85) : displacement
         let target: Double
@@ -277,6 +277,11 @@ struct DrivingHeading {
         let weight = degrees == nil ? 0.45 : 0.7
         degrees = Self.blend(previous, target, weight)
         return degrees
+    }
+
+    /// Core Location reports a negative accuracy (typically `-1`) when the value is unavailable.
+    static func isReliableAccuracy(_ accuracy: CLLocationAccuracy, maximum: CLLocationAccuracy) -> Bool {
+        accuracy.isFinite && accuracy >= 0 && accuracy <= maximum
     }
 
     private static func wrap(_ degrees: Double) -> Double {

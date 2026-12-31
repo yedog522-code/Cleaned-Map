@@ -9,10 +9,11 @@ final class LocationPipelineTests: XCTestCase {
 
     func testHeadingUsesDisplacementWithoutCourseAndTakesShortArcAcrossNorth() throws {
         var filter = DrivingHeading()
-        func sample(_ i: Int, speed: Double = 10, accuracy: Double = 5) -> CLLocation {
+        func sample(_ i: Int, speed: Double = 10, accuracy: Double = 5, speedAccuracy: Double = 1) -> CLLocation {
             CLLocation(coordinate: MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 3),
                        altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
-                       course: -1, speed: speed, timestamp: Date(timeIntervalSince1970: Double(i)))
+                       course: -1, courseAccuracy: -1, speed: speed, speedAccuracy: speedAccuracy,
+                       timestamp: Date(timeIntervalSince1970: Double(i)))
         }
         XCTAssertNil(filter.update(sample(0, speed: 2), compass: 345))
         XCTAssertNil(filter.update(sample(1), compass: 345))
@@ -29,10 +30,62 @@ final class LocationPipelineTests: XCTestCase {
         var filter = DrivingHeading()
         for i in 0...10 {
             let stationary = CLLocation(coordinate: hangzhou, altitude: 0, horizontalAccuracy: 4,
-                                        verticalAccuracy: 5, course: 100, speed: 10,
+                                        verticalAccuracy: 5, course: 100, courseAccuracy: 8,
+                                        speed: 10, speedAccuracy: 1,
                                         timestamp: Date(timeIntervalSince1970: Double(i)))
             XCTAssertNil(filter.update(stationary, compass: 350))
         }
+    }
+
+    func testDrivingHeadingRejectsNegativeSpeedAccuracyAndAcceptsValidAccuracy() throws {
+        var rejected = DrivingHeading()
+        var accepted = DrivingHeading()
+        for i in 0...3 {
+            let coordinate = MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 3)
+            let invalid = CLLocation(
+                coordinate: coordinate, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                course: 3, courseAccuracy: 8, speed: 10, speedAccuracy: -1,
+                timestamp: Date(timeIntervalSince1970: Double(i))
+            )
+            XCTAssertNil(rejected.update(invalid, compass: 3))
+            let valid = CLLocation(
+                coordinate: coordinate, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                course: 3, courseAccuracy: 8, speed: 10, speedAccuracy: 1,
+                timestamp: Date(timeIntervalSince1970: Double(i))
+            )
+            _ = accepted.update(valid, compass: 3)
+        }
+        XCTAssertNotNil(accepted.degrees)
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(-1, maximum: 5))
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(.nan, maximum: 5))
+        XCTAssertTrue(DrivingHeading.isReliableAccuracy(0, maximum: 5))
+        XCTAssertTrue(DrivingHeading.isReliableAccuracy(5, maximum: 5))
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(5.1, maximum: 5))
+    }
+
+    func testDrivingHeadingIgnoresCourseWhenCourseAccuracyIsNegative() throws {
+        var withoutCourse = DrivingHeading()
+        var withCourse = DrivingHeading()
+        for i in 0...3 {
+            let coordinate = MapSession.coordinate(hangzhou, movedMeters: Double(i * 10), bearingDegrees: 0)
+            let invalidCourse = CLLocation(
+                coordinate: coordinate, altitude: 0, horizontalAccuracy: 4, verticalAccuracy: 5,
+                course: 90, courseAccuracy: -1, speed: 10, speedAccuracy: 1,
+                timestamp: Date(timeIntervalSince1970: Double(i))
+            )
+            let validCourse = CLLocation(
+                coordinate: coordinate, altitude: 0, horizontalAccuracy: 4, verticalAccuracy: 5,
+                course: 0, courseAccuracy: 8, speed: 10, speedAccuracy: 1,
+                timestamp: Date(timeIntervalSince1970: Double(i))
+            )
+            _ = withoutCourse.update(invalidCourse, compass: nil)
+            _ = withCourse.update(validCourse, compass: nil)
+        }
+        let displacementOnly = try XCTUnwrap(withoutCourse.degrees)
+        XCTAssertEqual(displacementOnly, 0, accuracy: 8)
+        XCTAssertEqual(try XCTUnwrap(withCourse.degrees), 0, accuracy: 8)
+        XCTAssertFalse(DrivingHeading.isReliableAccuracy(-1, maximum: 25))
+        XCTAssertTrue(DrivingHeading.isReliableAccuracy(25, maximum: 25))
     }
 
     func testJoinedAddressKeepsLatinPartsSeparated() {

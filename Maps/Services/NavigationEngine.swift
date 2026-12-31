@@ -291,10 +291,14 @@ struct NavigationEngine {
         var north: Double
         var west: Double
         var east: Double
+        /// WGS-84 equatorial metres per degree of latitude, a lower bound everywhere.
+        static let minimumMetersPerDegreeLatitude = 110_574.0
 
         func canMatch(_ point: CLLocationCoordinate2D, within meters: Double) -> Bool {
             let dy = max(south - point.latitude, point.latitude - north)
-            if dy * 111_132.92 > meters { return false }
+            // Equatorial metres per degree are the Earth-wide minimum. A larger
+            // mid-latitude factor can skip a block that is still inside `meters`.
+            if dy * Self.minimumMetersPerDegreeLatitude > meters { return false }
             let dx = max(west - point.longitude, point.longitude - east)
             if dx <= 0 { return true }
             // Lower bound for project() at any mean latitude in this block.

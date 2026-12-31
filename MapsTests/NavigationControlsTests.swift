@@ -482,6 +482,56 @@ final class NavigationControlsTests: XCTestCase {
         XCTAssertEqual(session.cameraPosition.camera?.distance, 250)
     }
 
+    func testThreeDPanDoesNotDisableAutoZoomWhilePinchStillDoes() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.threeD)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var pan = try XCTUnwrap(session.cameraPosition.camera)
+        pan.centerCoordinate = destination
+        pan.distance *= 1.12
+        pan.pitch = NavigationCameraFraming.threeDPitch
+        session.mapGestureChanged(active: true, panned: true, pinched: false)
+        session.updateMapCamera(pan, positionedByUser: true)
+        // MapKit can report the camera as settled before SwiftUI lifts the finger.
+        session.finishMapCameraChange(pan, positionedByUser: true)
+        session.mapGestureChanged(active: false, panned: false, pinched: false)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        XCTAssertEqual(session.followMode, .none)
+
+        session.returnToCurrentLocation()
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var zoom = try XCTUnwrap(session.cameraPosition.camera)
+        zoom.distance = 1_700
+        session.mapGestureChanged(active: true, panned: false, pinched: true)
+        session.updateMapCamera(zoom, positionedByUser: true)
+        session.finishMapCameraChange(zoom, positionedByUser: true)
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        session.mapGestureChanged(active: false, panned: false, pinched: false)
+        XCTAssertEqual(
+            session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1,
+            "A centered pinch after a 3D pan must keep the user's scale"
+        )
+    }
+
+    func testConcurrentPanDoesNotErasePinchDuringTheSameGesture() async throws {
+        let session = try await navigatingSession(mode: .driving)
+        defer { session.endNavigation() }
+        session.setNavigationPerspective(.threeD)
+        XCTAssertTrue(session.navigationAutoZoomEnabled)
+        var camera = try XCTUnwrap(session.cameraPosition.camera)
+        camera.distance = 1_700
+        session.mapGestureChanged(active: true, panned: false, pinched: true)
+        session.updateMapCamera(camera, positionedByUser: true)
+        session.userDidPanMap()
+        session.mapGestureChanged(active: true, panned: true, pinched: false)
+        session.finishMapCameraChange(camera, positionedByUser: true)
+        session.mapGestureChanged(active: false, panned: false, pinched: false)
+        XCTAssertFalse(session.navigationAutoZoomEnabled)
+        session.returnToCurrentLocation()
+        XCTAssertEqual(session.cameraPosition.camera?.distance ?? 0, 1_700, accuracy: 0.1)
+    }
+
     func testPanSuspendsZoomAndBackgroundDoesNotMoveCamera() async throws {
         let session = try await navigatingSession(mode: .driving)
         defer { session.endNavigation() }
@@ -550,7 +600,8 @@ final class NavigationControlsTests: XCTestCase {
 
     private func zoomFix(_ coordinate: CLLocationCoordinate2D, speed: Double, after seconds: Double) -> CLLocation {
         CLLocation(coordinate: coordinate, altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 8,
-                   course: 0, speed: speed, timestamp: Date().addingTimeInterval(seconds))
+                   course: 0, courseAccuracy: 8, speed: speed, speedAccuracy: 1,
+                   timestamp: Date().addingTimeInterval(seconds))
     }
 
     func testNavigationPreservesUserZoomDistance() async throws {
@@ -743,6 +794,23 @@ final class NavigationControlsTests: XCTestCase {
                             ], mode: .driving, source: source, usesGCJGeometry: gcj)
     }
 
+    private func headingRoute(
+        _ id: String,
+        from start: CLLocationCoordinate2D,
+        bearing: CLLocationDirection,
+        meters: Double,
+        seconds: Double
+    ) -> PlannedRoute {
+        let end = MapSession.coordinate(start, movedMeters: meters, bearingDegrees: bearing)
+        let line = [GeoPoint(start), GeoPoint(end)]
+        return PlannedRoute(
+            id: id, name: id, distanceMeters: meters, durationSeconds: seconds,
+            coordinates: line,
+            steps: [RouteStep(id: id, instruction: id, distanceMeters: meters, point: line.last, symbolName: "arrow.up")],
+            mode: .driving, source: .appleMapKit, usesGCJGeometry: false
+        )
+    }
+
     func testOverviewClipsTravelledLineSelectsByTapAndRestoresChosenCamera() async throws {
         let provider = MockMapProvider()
         let fork = MapSession.coordinate(hangzhou, movedMeters: 180, bearingDegrees: 0)
@@ -878,6 +946,47 @@ final class NavigationControlsTests: XCTestCase {
             XCTAssertEqual(session.panel, ends ? .directions : .navigation)
             if !ends { session.endNavigation() }
         }
+    }
+
+    func testRerouteSelectionPrefersForwardRouteOverImmediateUTurn() {
+        let origin = hangzhou
+        let uTurn = headingRoute("uturn", from: origin, bearing: 180, meters: 900, seconds: 240)
+        let forward = headingRoute("forward", from: origin, bearing: 0, meters: 980, seconds: 255)
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn, forward], heading: 0), 1)
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn, forward], heading: nil), 0)
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [forward, uTurn], heading: 0), 0)
+        let costly = headingRoute("costly", from: origin, bearing: 5, meters: 2_400, seconds: 520)
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn, costly], heading: 0), 0)
+        XCTAssertEqual(RerouteCandidateSelection.index(in: [uTurn], heading: 0), 0)
+    }
+
+    func testOffRouteRerouteUsesForwardCandidateWhenHeadingIsReliable() async throws {
+        let provider = MockMapProvider()
+        provider.routeHandler = { _ in [self.road("original", from: self.hangzhou)] }
+        let session = makeSession(provider: provider)
+        session.startDirections(to: .fromCoordinate(destination))
+        try await waitFor { !session.isPlanningRoute }
+        session.startNavigation()
+        defer { session.endNavigation() }
+
+        for i in 1...4 {
+            let point = MapSession.coordinate(hangzhou, movedMeters: Double(i * 12), bearingDegrees: 0)
+            session.locationService.accept(zoomFix(point, speed: 12, after: Double(i)))
+        }
+        XCTAssertNotNil(session.motionHeading)
+
+        let detour = MapSession.coordinate(hangzhou, movedMeters: 80, bearingDegrees: 90)
+        let latest = MapSession.coordinate(detour, movedMeters: 30, bearingDegrees: 0)
+        let uTurn = headingRoute("uturn", from: latest, bearing: 180, meters: 900, seconds: 240)
+        let forward = headingRoute("forward", from: latest, bearing: 0, meters: 960, seconds: 250)
+        provider.routeHandler = { _ in [uTurn, forward] }
+        for i in 0...2 {
+            let point = MapSession.coordinate(detour, movedMeters: Double(i * 15), bearingDegrees: 0)
+            session.locationService.accept(zoomFix(point, speed: 15, after: Double(i + 6)))
+        }
+        try await waitFor { !session.isRerouting && session.selectedRoute?.id == "forward" }
+        XCTAssertEqual(session.selectedRouteIndex, 1)
+        XCTAssertEqual(session.selectedRoute?.id, "forward")
     }
 
     func testFailedRerouteKeepsGuidanceAndDoesNotLoop() async throws {
