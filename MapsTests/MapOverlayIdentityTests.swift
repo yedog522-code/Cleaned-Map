@@ -1,5 +1,6 @@
 import CoreLocation
 import MapKit
+import SwiftUI
 import XCTest
 @testable import Maps
 
@@ -16,7 +17,7 @@ final class MapOverlayIdentityTests: XCTestCase {
         XCTAssertNotEqual(original, RouteOverlayKey(route))
     }
 
-    func testOverlayIdentityStaysEqualWhenOnlyTheCameraMoves() {
+    func testOverlayIdentityStaysEqualWhenOnlyTheCameraMoves() throws {
         let suite = "maps.overlay.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
