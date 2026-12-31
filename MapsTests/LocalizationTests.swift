@@ -32,7 +32,7 @@ final class LocalizationTests: XCTestCase {
         XCTAssertEqual(PlaceCategory.all.first { $0.id == "food" }?.title, "美食")
     }
 
-    func testEnglishCopyHasNo leftoverChineseInterfaceStrings() {
+    func testEnglishCopyHasNoLeftoverChineseInterfaceStrings() {
         L10n.languageOverride = .english
         let samples = [
             L10n.searchMaps,
