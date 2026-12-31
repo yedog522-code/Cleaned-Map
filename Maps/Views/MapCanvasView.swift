@@ -40,6 +40,78 @@ enum MapCompassLayout {
     }
 }
 
+/// Drawing-only identity for map markers and route strokes.
+/// Follow-camera ticks change `cameraPosition` without changing this value, so
+/// MapKit can keep the existing overlays instead of remapping every coordinate.
+struct MapOverlayIdentity: Equatable {
+    var panel: AppPanel
+    var isNavigationOverview: Bool
+    var showTrafficOnly: Bool
+    var tripStart: GeoPoint?
+    var searchResults: [Place]
+    var selectedPlace: Place?
+    var routes: [RouteOverlayKey]
+    var selectedRouteIndex: Int
+    var overviewRoutes: [OverviewOverlayKey]
+
+    @MainActor
+    init(_ session: MapSession) {
+        panel = session.panel
+        isNavigationOverview = session.isNavigationOverview
+        showTrafficOnly = session.showTrafficOnly
+        tripStart = session.tripStart
+        searchResults = session.searchResults
+        selectedPlace = session.selectedPlace
+        selectedRouteIndex = session.panel == .navigation ? 0 : session.selectedRouteIndex
+        if session.panel == .navigation {
+            routes = session.selectedRoute.map { [RouteOverlayKey($0)] } ?? []
+        } else {
+            routes = session.routes.map(RouteOverlayKey.init)
+        }
+        overviewRoutes = session.overviewRoutes.map(OverviewOverlayKey.init)
+    }
+}
+
+struct RouteOverlayKey: Equatable {
+    var id: String
+    var coordinateCount: Int
+    var first: GeoPoint?
+    var middle: GeoPoint?
+    var last: GeoPoint?
+    var segmentCount: Int
+    var trafficCount: Int
+    var trafficFirst: GeoPoint?
+    var trafficLast: GeoPoint?
+
+    init(_ route: PlannedRoute) {
+        id = route.id
+        coordinateCount = route.coordinates.count
+        first = route.coordinates.first
+        middle = route.coordinates.isEmpty ? nil : route.coordinates[route.coordinates.count / 2]
+        last = route.coordinates.last
+        segmentCount = route.segments.count
+        trafficCount = route.trafficSections.count
+        trafficFirst = route.trafficSections.first?.coordinates.first
+        trafficLast = route.trafficSections.last?.coordinates.last
+    }
+}
+
+struct OverviewOverlayKey: Equatable {
+    var id: Int
+    var pointCount: Int
+    var first: GeoPoint?
+    var last: GeoPoint?
+    var trafficCount: Int
+
+    init(_ route: NavigationOverviewRoute) {
+        id = route.id
+        pointCount = route.points.count
+        first = route.points.first
+        last = route.points.last
+        trafficCount = route.trafficSections.count
+    }
+}
+
 struct MapCanvasView: View {
     @Bindable var session: MapSession
     @Namespace private var mapScope
@@ -78,29 +150,7 @@ struct MapCanvasView: View {
                 UserAnnotation()
             }
 
-            if session.isNavigationOverview, let start = session.tripStart {
-                Marker("起点", systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
-            }
-            ForEach(session.searchResults) { place in
-                Marker(place.name, coordinate: place.coordinate)
-                    .tint(place.id == session.selectedPlace?.id ? MapsTheme.pin : MapsTheme.blue)
-            }
-
-            if let place = session.selectedPlace, !session.searchResults.contains(where: { $0.id == place.id }) {
-                Marker(place.name, coordinate: place.coordinate)
-                    .tint(MapsTheme.pin)
-            }
-
-            if session.isNavigationOverview {
-                if !session.showTrafficOnly {
-                    OverviewOverlays(routes: session.overviewRoutes, selected: session.selectedRouteIndex)
-                }
-            } else {
-                RouteOverlays(
-                    routes: session.panel == .navigation ? session.selectedRoute.map { [$0] } ?? [] : session.routes,
-                    selectedRouteIndex: session.panel == .navigation ? 0 : session.selectedRouteIndex
-                )
-            }
+            MapDrawnOverlays(identity: MapOverlayIdentity(session), session: session)
         }
         // Map keeps the UserAnnotation created on first appearance. Recreate it
         // when navigation starts so the directional arrow replaces the home dot.
@@ -141,6 +191,43 @@ struct MapCanvasView: View {
                 active: states.contains(true),
                 panned: dragging,
                 pinched: pinching
+            )
+        }
+    }
+}
+
+/// Markers and route strokes. Equality ignores camera, heading and progress so
+/// follow updates only move the map and the puck.
+private struct MapDrawnOverlays: MapContent, Equatable {
+    let identity: MapOverlayIdentity
+    let session: MapSession
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity
+    }
+
+    var body: some MapContent {
+        if identity.isNavigationOverview, let start = identity.tripStart {
+            Marker("起点", systemImage: "flag.fill", coordinate: start.coordinate).tint(.green)
+        }
+        ForEach(session.searchResults) { place in
+            Marker(place.name, coordinate: place.coordinate)
+                .tint(place.id == session.selectedPlace?.id ? MapsTheme.pin : MapsTheme.blue)
+        }
+
+        if let place = session.selectedPlace, !session.searchResults.contains(where: { $0.id == place.id }) {
+            Marker(place.name, coordinate: place.coordinate)
+                .tint(MapsTheme.pin)
+        }
+
+        if identity.isNavigationOverview {
+            if !identity.showTrafficOnly {
+                OverviewOverlays(routes: session.overviewRoutes, selected: session.selectedRouteIndex)
+            }
+        } else {
+            RouteOverlays(
+                routes: identity.panel == .navigation ? session.selectedRoute.map { [$0] } ?? [] : session.routes,
+                selectedRouteIndex: identity.selectedRouteIndex
             )
         }
     }

@@ -148,24 +148,24 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         // Read the current status on the main actor in case callbacks were queued.
-        Task { @MainActor [weak self] in
-            guard let self, let manager = self.manager else { return }
-            self.authorization = manager.authorizationStatus
+        hopToMain { service in
+            guard let manager = service.manager else { return }
+            service.authorization = manager.authorizationStatus
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        Task { @MainActor [weak self] in self?.accept(locations) }
+        hopToMain { $0.accept(locations) }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor [weak self] in
-            guard let self, let manager = self.manager else { return }
-            self.authorization = manager.authorizationStatus
+        hopToMain { service in
+            guard let manager = service.manager else { return }
+            service.authorization = manager.authorizationStatus
             if (error as? CLError)?.code == .headingFailure {
-                self.acceptHeading(nil)
-            } else if self.freshCoordinate == nil, self.isAuthorized {
-                self.onFixFailure?()
+                service.acceptHeading(nil)
+            } else if service.freshCoordinate == nil, service.isAuthorized {
+                service.onFixFailure?()
             }
         }
     }
@@ -173,7 +173,21 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
         let degrees = NavigationHeadingArrow.headingDegrees(from: newHeading)
         let timestamp = newHeading.timestamp
-        Task { @MainActor [weak self] in self?.acceptHeading(degrees, timestamp: timestamp) }
+        hopToMain { $0.acceptHeading(degrees, timestamp: timestamp) }
+    }
+
+    /// Core Location delivers on the manager's thread, which is the main thread
+    /// for this app. Apply the sample immediately there so guidance does not wait
+    /// for an extra unstructured task hop.
+    nonisolated private func hopToMain(_ work: @escaping @MainActor (LocationService) -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { work(self) }
+        } else {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                work(self)
+            }
+        }
     }
 
     func acceptHeading(_ degrees: CLLocationDirection?, timestamp: Date = Date()) {

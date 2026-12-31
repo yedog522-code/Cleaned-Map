@@ -41,6 +41,12 @@
 		8A9795E2F563AF65E8C7E2FE /* LibraryStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEFE8E65E561C0DB4C0670DE /* LibraryStoreTests.swift */; };
 		8DBA6F841F0AE3CAEAA97BDE /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A25CABE7D3408744FFED294 /* KeychainStore.swift */; };
 		8FD87A94DBA31022A2D99532 /* MapSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A1F1BA78149202616248821 /* MapSession.swift */; };
+		C0FFEE2642A1B2C3D4E601 /* MapSession+Search.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E602 /* MapSession+Search.swift */; };
+		C0FFEE2642A1B2C3D4E603 /* MapSession+Directions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E604 /* MapSession+Directions.swift */; };
+		C0FFEE2642A1B2C3D4E605 /* MapSession+Guidance.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E606 /* MapSession+Guidance.swift */; };
+		C0FFEE2642A1B2C3D4E607 /* MapSession+Overview.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E608 /* MapSession+Overview.swift */; };
+		C0FFEE2642A1B2C3D4E609 /* RerouteCandidateSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E60A /* RerouteCandidateSelection.swift */; };
+		C0FFEE2642A1B2C3D4E60B /* MapOverlayIdentityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE2642A1B2C3D4E60C /* MapOverlayIdentityTests.swift */; };
 		9549923A9570E33808D88D19 /* SearchHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33C90268434B3BFA625F5E0C /* SearchHomeView.swift */; };
 		9B4890676835A82DC6101FB7 /* AMapConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A4ECE2312D1716B33DE460D /* AMapConfig.swift */; };
 		9BF2B59A13EFEA43A320B0FF /* NavigationViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA3F28C86172D0FE84138495 /* NavigationViews.swift */; };
@@ -121,6 +127,12 @@
 		86C4044B003419B2CD368A33 /* FrequentPlacesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FrequentPlacesView.swift; sourceTree = "<group>"; };
 		9743381CA42641D380992ECA /* NavigationEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationEngineTests.swift; sourceTree = "<group>"; };
 		9A1F1BA78149202616248821 /* MapSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapSession.swift; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E602 /* MapSession+Search.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MapSession+Search.swift"; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E604 /* MapSession+Directions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MapSession+Directions.swift"; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E606 /* MapSession+Guidance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MapSession+Guidance.swift"; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E608 /* MapSession+Overview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "MapSession+Overview.swift"; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E60A /* RerouteCandidateSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RerouteCandidateSelection.swift; sourceTree = "<group>"; };
+		C0FFEE2642A1B2C3D4E60C /* MapOverlayIdentityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapOverlayIdentityTests.swift; sourceTree = "<group>"; };
 		9D5D5397E5B04902C51C709B /* MapsTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MapsTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A155D0DEF43C3314001F9CF4 /* LocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationService.swift; sourceTree = "<group>"; };
 		A48B0E9F7DD7A5B72EDE39AF /* MapChromeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MapChromeViews.swift; sourceTree = "<group>"; };
@@ -225,6 +237,11 @@
 			isa = PBXGroup;
 			children = (
 				9A1F1BA78149202616248821 /* MapSession.swift */,
+				C0FFEE2642A1B2C3D4E602 /* MapSession+Search.swift */,
+				C0FFEE2642A1B2C3D4E604 /* MapSession+Directions.swift */,
+				C0FFEE2642A1B2C3D4E606 /* MapSession+Guidance.swift */,
+				C0FFEE2642A1B2C3D4E608 /* MapSession+Overview.swift */,
+				C0FFEE2642A1B2C3D4E60A /* RerouteCandidateSelection.swift */,
 				670BD42BB74E69F9320E88BE /* Models.swift */,
 			);
 			path = Models;
@@ -255,6 +272,7 @@
 				4E34B17966F7563C183B3BEC /* CoordinateTransformTests.swift */,
 				EEFE8E65E561C0DB4C0670DE /* LibraryStoreTests.swift */,
 				834E92A3DF3CA1B571F5CFAC /* MapSessionCancellationTests.swift */,
+				C0FFEE2642A1B2C3D4E60C /* MapOverlayIdentityTests.swift */,
 				9743381CA42641D380992ECA /* NavigationEngineTests.swift */,
 				C8E41A7B2D904F61A3B5C702 /* LocationPipelineTests.swift */,
 				7C1A2B3D4E5F60718293A4B1 /* NavigationControlsTests.swift */,
@@ -462,6 +480,7 @@
 				E30AB4F04561C26BA6C4A692 /* CoordinateTransformTests.swift in Sources */,
 				8A9795E2F563AF65E8C7E2FE /* LibraryStoreTests.swift in Sources */,
 				9DE940CBEE1DACCFFA9896A1 /* MapSessionCancellationTests.swift in Sources */,
+				C0FFEE2642A1B2C3D4E60B /* MapOverlayIdentityTests.swift in Sources */,
 				56676560AB49478E9A4DE06C /* NavigationEngineTests.swift in Sources */,
 				0B43D868FB3B263ED185ED3A /* RequestGenerationTests.swift in Sources */,
 				F821A0F22387480DBB12AEE6 /* SettingsBuildTests.swift in Sources */,
@@ -500,6 +519,11 @@
 				5E12C5E3BBE189F1376573E0 /* MapChromeViews.swift in Sources */,
 				2A61B7F6D05C447543901F1C /* MapDataProvider.swift in Sources */,
 				8FD87A94DBA31022A2D99532 /* MapSession.swift in Sources */,
+				C0FFEE2642A1B2C3D4E601 /* MapSession+Search.swift in Sources */,
+				C0FFEE2642A1B2C3D4E603 /* MapSession+Directions.swift in Sources */,
+				C0FFEE2642A1B2C3D4E605 /* MapSession+Guidance.swift in Sources */,
+				C0FFEE2642A1B2C3D4E607 /* MapSession+Overview.swift in Sources */,
+				C0FFEE2642A1B2C3D4E609 /* RerouteCandidateSelection.swift in Sources */,
 				86A6C077092502C470E92DAC /* MapsApp.swift in Sources */,
 				01F2EAC76C7760E0A962A1D0 /* Models.swift in Sources */,
 				9BF2B59A13EFEA43A320B0FF /* NavigationViews.swift in Sources */,
