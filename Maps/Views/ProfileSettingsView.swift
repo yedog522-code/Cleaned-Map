@@ -111,6 +111,7 @@ struct ProfileSettingsView: View {
             }
             .listStyle(.insetGrouped)
             .contentMargins(.top, 12, for: .scrollContent)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle(L10n.settings)
             .navigationBarTitleDisplayMode(.inline)
             .scrollContentBackground(session.settings.uiStyle.isLiquidGlass ? .hidden : .automatic)

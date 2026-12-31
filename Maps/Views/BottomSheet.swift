@@ -8,41 +8,53 @@ struct BottomSheetContainer: View {
     @GestureState(resetTransaction: Transaction(animation: .spring(response: 0.34, dampingFraction: 0.86)))
     private var dragOffset: CGFloat = 0
     @State private var keyboardHeight: CGFloat = 0
+    @State private var keyboardMinY: CGFloat = .greatestFiniteMagnitude
     @State private var scrollAtTop = true
     @State private var keyboardDismissedForDrag = false
 
     var body: some View {
         GeometryReader { proxy in
-            let availableHeight = max(proxy.size.height - keyboardHeight, 160)
+            let remainingOverlap = SheetKeyboardLayout.remainingOverlap(
+                keyboardMinY: keyboardMinY,
+                containerMaxY: proxy.frame(in: .global).maxY,
+                fallbackOverlap: keyboardHeight
+            )
+            let availableHeight = SheetKeyboardLayout.availableHeight(
+                containerHeight: proxy.size.height,
+                remainingOverlap: remainingOverlap
+            )
             let heights = detentHeights(in: availableHeight)
             let collapsed = heights[.collapsed] ?? 118
             let large = heights[.large] ?? availableHeight * 0.92
             let current = heights[session.detent] ?? collapsed
             let height = min(max(current - dragOffset, collapsed), large)
             let bottom = uiStyle.isLiquidGlass ? safeBottom + MapsChrome.sheetInsets(for: uiStyle).bottom : 0
-            let snappedInset = current + bottom + (uiStyle.isLiquidGlass ? 10 : 8)
+            let snappedInset = current + bottom + remainingOverlap + (uiStyle.isLiquidGlass ? 10 : 8)
 
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                     .allowsHitTesting(false)
                 sheetBody(height: height, heights: heights, collapsed: collapsed, large: large)
             }
-            .padding(.bottom, keyboardHeight)
+            .padding(.bottom, remainingOverlap)
             // Track only the resting height. The gesture is local to the card.
             .onChange(of: snappedInset, initial: true) { _, inset in
                 session.updateMapViewport(size: session.mapSize, topInset: session.mapTopInset, bottomInset: inset)
             }
             .onChange(of: session.panel) { _, _ in scrollAtTop = true }
         }
+        .ignoresSafeArea(.keyboard)
         .ignoresSafeArea(edges: uiStyle.isLiquidGlass ? [] : .bottom)
+        .environment(\.sheetKeyboardVisible, keyboardHeight > 0)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
-            keyboardHeight = keyboardOverlap(from: notification)
-            if keyboardHeight > 0, session.panel == .search || session.panel == .home {
+            updateKeyboard(from: notification)
+            if keyboardHeight > 0, session.panel == .search || session.panel == .home || session.panel == .results {
                 session.detent = .large
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardHeight = 0
+            keyboardMinY = .greatestFiniteMagnitude
         }
     }
 
@@ -113,11 +125,11 @@ struct BottomSheetContainer: View {
     }
 
     private func detentHeights(in total: CGFloat) -> [SheetDetent: CGFloat] {
-        let collapsed: CGFloat = uiStyle.isLiquidGlass ? 98 : 118
+        let heights = SheetKeyboardLayout.detentHeights(in: total, liquidGlass: uiStyle.isLiquidGlass)
         return [
-            .collapsed: collapsed,
-            .medium: min(total * 0.48, 430),
-            .large: total * (uiStyle.isLiquidGlass ? 0.90 : 0.92)
+            .collapsed: heights.collapsed,
+            .medium: heights.medium,
+            .large: heights.large
         ]
     }
 
@@ -129,19 +141,21 @@ struct BottomSheetContainer: View {
         return pairs.min(by: { abs($0.1 - height) < abs($1.1 - height) })?.0 ?? .collapsed
     }
 
-    private func keyboardOverlap(from notification: Notification) -> CGFloat {
+    private func updateKeyboard(from notification: Notification) {
         guard
             let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-        else { return 0 }
+        else { return }
         let window = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first(where: \.isKeyWindow)
         let bounds = window?.bounds ?? UIScreen.main.bounds
         let keyboard = window?.convert(frame, from: nil) ?? frame
-        // Hidden or undocked keyboards sit at or below the bottom edge.
-        guard keyboard.minY < bounds.maxY - 1 else { return 0 }
-        return max(0, bounds.maxY - keyboard.minY)
+        keyboardMinY = keyboard.minY
+        keyboardHeight = SheetKeyboardLayout.overlap(keyboardMinY: keyboard.minY, windowMaxY: bounds.maxY)
+        if keyboardHeight == 0 {
+            keyboardMinY = .greatestFiniteMagnitude
+        }
     }
 }
 

@@ -64,6 +64,7 @@ struct RootView: View {
                 )
             }
         }
+        .ignoresSafeArea(.keyboard)
         .environment(\.mapsUIStyle, session.settings.uiStyle)
         .sheet(isPresented: $session.showStyleSheet) {
             MapStyleSheet(session: session)
