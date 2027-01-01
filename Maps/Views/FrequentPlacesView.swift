@@ -184,6 +184,7 @@ struct FrequentPlaceEditor: View {
             }
             .navigationTitle(editorTitle)
             .navigationBarTitleDisplayMode(.inline)
+            .scrollDismissesKeyboard(.interactively)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(L10n.done) { dismiss() }

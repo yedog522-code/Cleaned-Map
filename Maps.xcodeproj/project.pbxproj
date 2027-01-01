@@ -70,6 +70,8 @@
 		A11WAKE0000000000000002 /* ScreenWakeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11WAKE0000000000000001 /* ScreenWakeController.swift */; };
 		A11TEST0000000000000002 /* LocalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11TEST0000000000000001 /* LocalizationTests.swift */; };
 		A11TEST0000000000000004 /* ScreenWakeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11TEST0000000000000003 /* ScreenWakeTests.swift */; };
+		A11KEYB0000000000000002 /* SheetKeyboardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11KEYB0000000000000001 /* SheetKeyboardLayout.swift */; };
+		A11KEYB0000000000000004 /* SheetKeyboardLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11KEYB0000000000000003 /* SheetKeyboardLayoutTests.swift */; };
 		A11INFO0000000000000007 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A11INFO0000000000000001 /* InfoPlist.strings */; };
 		A11INFO0000000000000008 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = A11INFO0000000000000004 /* InfoPlist.strings */; };
 /* End PBXBuildFile section */
@@ -170,6 +172,8 @@
 		A11WAKE0000000000000001 /* ScreenWakeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenWakeController.swift; sourceTree = "<group>"; };
 		A11TEST0000000000000001 /* LocalizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizationTests.swift; sourceTree = "<group>"; };
 		A11TEST0000000000000003 /* ScreenWakeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenWakeTests.swift; sourceTree = "<group>"; };
+		A11KEYB0000000000000001 /* SheetKeyboardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetKeyboardLayout.swift; sourceTree = "<group>"; };
+		A11KEYB0000000000000003 /* SheetKeyboardLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SheetKeyboardLayoutTests.swift; sourceTree = "<group>"; };
 		A11INFO0000000000000002 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		A11INFO0000000000000003 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		A11INFO0000000000000005 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
@@ -187,6 +191,7 @@
 				D4E5F60718293A4B5C6D7E02 /* POIIconResolver.swift */,
 				1A25CABE7D3408744FFED294 /* KeychainStore.swift */,
 				0F4FF32286FD783ADE0ED6CB /* RequestGeneration.swift */,
+				A11KEYB0000000000000001 /* SheetKeyboardLayout.swift */,
 			);
 			path = Utilities;
 			sourceTree = "<group>";
@@ -300,6 +305,7 @@
 				2D7920F18D8948F987A1D609 /* SettingsBuildTests.swift */,
 				A11TEST0000000000000001 /* LocalizationTests.swift */,
 				A11TEST0000000000000003 /* ScreenWakeTests.swift */,
+				A11KEYB0000000000000003 /* SheetKeyboardLayoutTests.swift */,
 			);
 			path = MapsTests;
 			sourceTree = "<group>";
@@ -523,6 +529,7 @@
 				D4E5F60718293A4B5C6D7E03 /* POIIconResolverTests.swift in Sources */,
 				A11TEST0000000000000002 /* LocalizationTests.swift in Sources */,
 				A11TEST0000000000000004 /* ScreenWakeTests.swift in Sources */,
+				A11KEYB0000000000000004 /* SheetKeyboardLayoutTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -566,6 +573,7 @@
 				2D5800BB8CCFFAFFF4E69287 /* PlaceDetailView.swift in Sources */,
 				66FD166906ED59C1720ED8BA /* ProfileSettingsView.swift in Sources */,
 				EEFF7670563A9E9AA449EC98 /* RequestGeneration.swift in Sources */,
+				A11KEYB0000000000000002 /* SheetKeyboardLayout.swift in Sources */,
 				5A21DA23960E2D7551F2927D /* RootView.swift in Sources */,
 				9549923A9570E33808D88D19 /* SearchHomeView.swift in Sources */,
 				390F1183F7F2B0D67E9B9380 /* SettingsStore.swift in Sources */,

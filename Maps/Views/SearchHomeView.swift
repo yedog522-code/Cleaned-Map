@@ -25,6 +25,7 @@ struct SearchHomeView: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.spring(response: 0.38, dampingFraction: 0.84), value: searchFocused)
         .animation(.spring(response: 0.40, dampingFraction: 0.86), value: session.detent)
         .animation(.spring(response: 0.32, dampingFraction: 0.88), value: session.searchText.isEmpty)
@@ -128,6 +129,7 @@ struct SearchHomeView: View {
             .padding(.bottom, 12)
         }
         .mapsSheetScrollContainer(detent: session.detent, scrollAtTop: $scrollAtTop)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var categoryRow: some View {
@@ -180,7 +182,7 @@ struct SearchHomeView: View {
                 .font(.body.weight(.semibold))
                 Spacer()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -211,6 +213,7 @@ struct SearchHomeView: View {
                 }
             }
             .mapsSheetScrollContainer(detent: session.detent, scrollAtTop: $scrollAtTop)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
@@ -242,8 +245,10 @@ struct SearchHomeView: View {
                     }
                 }
                 .mapsSheetScrollContainer(detent: session.detent, scrollAtTop: $scrollAtTop)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private func placeSection(title: String, places: [Place], symbol: String) -> some View {
